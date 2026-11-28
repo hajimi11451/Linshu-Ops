@@ -2,8 +2,6 @@ package diagnosis
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -321,19 +319,21 @@ func (s *Service) diagnoseConfig(ctx context.Context, cfg *store.ComponentConfig
 		return
 	}
 
-	// Token-saving hash dedup: skip AI call if log content has not changed since last scan
-	sum := sha256.Sum256([]byte(rawLog))
-	hashHex := hex.EncodeToString(sum[:])
-	if hashHex == cfg.LastLogHash {
+	// 行业标准零 Token 预筛（OTel/RFC 5424 级别过滤 + Drain 模板归一化折叠）
+	triage := TriageLogs(rawLog)
+	if !triage.HasAnomaly {
+		return
+	}
+	if triage.Fingerprint == cfg.LastLogHash {
 		return
 	}
 
-	analysis, _, err := s.llm.AnalyzeLog(ctx, cfg.Component, rawLog)
+	analysis, _, err := s.llm.AnalyzeLog(ctx, cfg.Component, triage.Digest)
 	if err != nil {
 		slog.Warn("auto diagnosis llm failed", "server", cfg.ServerIP, "component", cfg.Component, "err", err)
 		return
 	}
-	_ = s.store.UpdateConfigLogHash(cfg.ID, hashHex)
+	_ = s.store.UpdateConfigLogHash(cfg.ID, triage.Fingerprint)
 
 	risk := monitor.NormalizeRiskLevel(analysis.RiskLevel)
 	if risk == "无" {
@@ -347,7 +347,7 @@ func (s *Service) diagnoseConfig(ctx context.Context, cfg *store.ComponentConfig
 		ErrorSummary:     analysis.ErrorSummary,
 		AnalysisResult:   analysis.AnalysisResult,
 		SuggestedActions: string(actionsJSON),
-		RawLog:           rawLog,
+		RawLog:           triage.Digest,
 		RiskLevel:        risk,
 		CreatedAt:        time.Now(),
 	})

@@ -7,7 +7,10 @@ Linshu-Ops v2 将原 Java Spring Boot + MySQL 8 架构彻底重构为 **Go + SQL
 - **免装客户端（Agentless）**：纯 SSH 并发采集多台 Linux 服务器指标，支持自定义端口（`IP:Port`）、密码及 **SSH 私钥** 登录，凭据采用 **AES-256-GCM** 加密存储。
 - **项目日志即看即析**：原生支持三类日志源——普通文件路径（`/var/log/nginx/error.log`）、**Docker 容器日志**（`docker:<容器名>`）、**systemd 服务日志**（`systemd:<服务名>`）；支持关键词过滤在线实时查看，以及一键调用 **DeepSeek 4.1（`deepseek-flash`）** 根因分析。
 - **省 Token 巡检**：后台定时巡检内置 **SHA-256 日志内容哈希去重**，日志无新增变化时自动跳过 AI 调用。
-- **轻量 ReAct AgentLoop**：内置 `execute_command` / `read_log` / `get_server_metrics` 工具、高风险命令拦截与二次确认、实时进度推送和随时强制中断。
+- **轻量 ReAct AgentLoop + 按需 OpenCode 双引擎**：
+  - 默认「原生轻量」模式常驻仅 **~11 MiB**；复杂排障可一键切至 **OpenCode v2 按需引擎**（空闲 10 分钟自动退出释放内存，带 RSS 上限熔断，零长驻内存泄漏）。
+  - **每台服务器独立工作目录与会话隔离**：所有服务器按 `(userId, serverIp)` 分配独立工作目录（含自动同步的 `AGENTS.md` 与可写专属 `notes/` 排障笔记），并通过 Go 内置 localhost MCP 网关 + OpenCode 运行时 `_meta["ai.opencode/sessionID"]` 硬绑定，模型完全接触不到 SSH 密码/私钥且无法跨机越权。
+  - **双审批策略（「人工判断 / 全部放行」）**：默认「人工判断」下所有变更与高危命令均需一次性审批确认；切至「全部放行」后常规重启与维护自动放行，但仍强制拦截 `rm -rf /`、`mkfs`、`dd of=/dev/`、停 `sshd` 等毁灭性系统命令。
 - **多通道告警**：支持 **QQ（OneBot v11 HTTP）**、**SMTP 邮件** 与 **Webhook** 高危告警推送与冷却防刷屏。
 
 ---

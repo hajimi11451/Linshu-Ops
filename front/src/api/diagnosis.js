@@ -26,6 +26,16 @@ export function executeDiagnosis(data) {
   return request({
     url: '/diagnosis/execute',
     method: 'post',
+    timeout: 90000,
+    data
+  })
+}
+
+export function readProjectLogs(data) {
+  return request({
+    url: '/diagnosis/logs/read',
+    method: 'post',
+    timeout: SSH_REQUEST_TIMEOUT,
     data
   })
 }

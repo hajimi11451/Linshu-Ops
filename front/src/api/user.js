@@ -23,3 +23,10 @@ export function register(data) {
     data
   })
 }
+
+export function logout() {
+  return request({
+    url: '/user/logout',
+    method: 'post'
+  })
+}

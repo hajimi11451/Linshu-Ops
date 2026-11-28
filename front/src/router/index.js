@@ -17,103 +17,75 @@ const router = createRouter({
       path: '/login',
       name: 'login',
       component: Login,
-    },
-    {
-      path: '/',
-      redirect: '/login',
+      meta: { public: true },
     },
     {
       path: '/register',
       name: 'register',
       component: Register,
+      meta: { public: true },
     },
     {
       path: '/',
       component: MainLayout,
+      redirect: '/dashboard',
       children: [
         {
           path: '/dashboard',
           name: 'dashboard',
           component: Dashboard,
-          meta: {
-            title: '总览',
-            requiresAuth: true,
-          },
+          meta: { title: '总览' },
         },
         {
           path: '/diagnosis',
           name: 'diagnosis',
           component: DiagnosisView,
-          meta: {
-            title: '诊断',
-            requiresAuth: true,
-          },
+          meta: { title: '日志与诊断' },
         },
         {
           path: '/ops-assistant',
           name: 'ops-assistant',
           component: OpsAssistantView,
-          meta: {
-            title: '灵枢助手',
-            requiresAuth: true,
-          },
+          meta: { title: '灵枢助手' },
         },
         {
           path: '/auto-execution',
           name: 'auto-execution',
           component: AutoExecutionView,
-          meta: {
-            title: '处置',
-            requiresAuth: true,
-          },
+          meta: { title: '处置记录' },
         },
         {
           path: '/info-list',
           name: 'info-list',
           component: InfoListView,
-          meta: {
-            title: '告警',
-            requiresAuth: true,
-          },
+          meta: { title: '告警中心' },
         },
         {
           path: '/info-list/:id',
           name: 'info-detail',
           component: InfoDetailView,
-          meta: {
-            title: '告警详情',
-            requiresAuth: true,
-          },
+          meta: { title: '告警详情' },
         },
         {
           path: '/alert-settings',
           name: 'alert-settings',
           component: AlertSettingsView,
-          meta: {
-            title: '通知',
-            requiresAuth: true,
-          },
+          meta: { title: '通知设置' },
         },
       ],
     },
   ],
 })
 
-// 路由守卫：检查认证状态
-router.beforeEach((to, from, next) => {
-  const isLoggedIn = localStorage.getItem('user')
-  
-  // 如果路由需要认证但用户未登录，重定向到登录页
-  if (to.meta.requiresAuth && !isLoggedIn) {
-    next('/login')
-  } 
-  // 如果已登录但访问登录页，重定向到dashboard
-  else if (to.path === '/login' && isLoggedIn) {
-    next('/dashboard')
-  } 
-  else {
-    next()
+router.beforeEach((to) => {
+  const hasUser = Boolean(localStorage.getItem('user'))
+  if (!to.meta?.public && !hasUser) {
+    return { path: '/login' }
   }
+  if ((to.path === '/login' || to.path === '/register') && hasUser) {
+    return { path: '/dashboard' }
+  }
+  return true
 })
 
 export default router

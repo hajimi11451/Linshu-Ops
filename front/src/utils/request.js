@@ -3,61 +3,49 @@ import { ElMessage } from 'element-plus'
 import router from '../router'
 
 const request = axios.create({
-  baseURL: '/', // 去除 /api 前缀，直接使用根路径配合 Vite 代理
-  timeout: 10000,
-  withCredentials: true // 自动携带cookie（JWT token）
+  baseURL: '/',
+  timeout: 15000,
+  withCredentials: true,
 })
 
-// 响应拦截器
 request.interceptors.response.use(
   response => {
     const res = response.data
-    // 如果返回的是原始字符串或非对象结构（虽然现在后端已统一）
     if (res && typeof res === 'object' && 'code' in res) {
       if (res.code !== 200) {
-        console.error('API Error:', res.msg || 'Unknown Error')
-        // 对于400等错误，返回包含完整错误信息的Error对象
-        const error = new Error(res.msg || 'Unknown Error')
+        const error = new Error(res.msg || '请求失败')
         error.code = res.code
         return Promise.reject(error)
       }
-      // 统一返回 data 部分，如果没用 data 则返回整个 res (包含 msg 等)
       return res.data !== undefined ? res.data : res
     }
     return res
   },
   error => {
-    // 处理401未授权 - 跳转到登录页
     if (error.response && error.response.status === 401) {
-      ElMessage.error('登录已过期，请重新登录')
       localStorage.removeItem('user')
-      router.push('/login')
-      return Promise.reject(new Error('未授权，请重新登录'))
+      const current = router.currentRoute?.value?.path || ''
+      if (current !== '/login' && current !== '/register') {
+        ElMessage.warning('登录已过期，请重新登录')
+        router.push('/login')
+      }
+      const msg = error.response?.data?.msg || '未授权，请重新登录'
+      return Promise.reject(new Error(msg))
     }
-    
-    // 处理403禁止访问
-    if (error.response && error.response.status === 403) {
-      ElMessage.error('没有访问权限')
-      return Promise.reject(new Error('没有访问权限'))
-    }
-    
-    // 处理HTTP错误（如400, 500等）
+
     if (error.response && error.response.data) {
       const res = error.response.data
       if (res && typeof res === 'object' && 'msg' in res) {
         const err = new Error(res.msg || '请求失败')
         err.code = res.code || error.response.status
-        console.error('Request Error:', err.message)
         return Promise.reject(err)
       }
     }
     if (error.request && !error.response) {
-      const err = new Error('无法连接后端服务，请确认接口已启动')
+      const err = new Error('无法连接后端服务，请确认服务已启动')
       err.code = 'NETWORK_ERROR'
-      console.error('Request Error:', err.message)
       return Promise.reject(err)
     }
-    console.error('Request Error:', error)
     return Promise.reject(error)
   }
 )

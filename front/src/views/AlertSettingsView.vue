@@ -1,113 +1,95 @@
 <template>
-  <div v-loading="loadingContact" class="workspace-cool-glass notification-page h-full min-h-0 w-full overflow-y-auto custom-scrollbar p-4 sm:p-5 lg:p-6">
-    <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+  <div v-loading="loadingContact" class="app-page notification-page">
+    <section class="page-hero notification-hero">
       <div>
-        <h2 class="text-xl font-bold text-ui-text">通知邮箱</h2>
-        <p class="mt-1 text-sm text-ui-subtext">
-          配置告警接收邮箱并验证链路。
-        </p>
+        <div class="section-eyebrow">Notification channels</div>
+        <h2>通知设置</h2>
+        <p>支持 QQ（OneBot / SnowLuma）、SMTP 邮件与 Webhook 多通道高危告警推送。</p>
       </div>
+      <span class="status-pill" :class="hasAnyChannel ? 'status-pill--success' : 'status-pill--warning'">
+        {{ hasAnyChannel ? '已配置告警通道' : '暂未配置接收通道' }}
+      </span>
+    </section>
 
-      <div class="flex flex-wrap gap-2">
-        <el-tag :type="contactStatusType" effect="light">
-          {{ contactStatusText }}
-        </el-tag>
-      </div>
-    </div>
+    <div class="notification-body-grid">
+      <section class="section-card notification-form-panel">
+        <div class="section-header">
+          <div>
+            <div class="section-eyebrow">Recipients</div>
+            <h3>告警接收配置</h3>
+            <p>高风险事件会自动并发投递到所有已填写且后端就绪的通道。</p>
+          </div>
+          <span class="account-chip">{{ username || '未登录' }}</span>
+        </div>
 
-    
-
-    <div class="notification-body-grid mt-6 min-h-0 flex-1">
-      <section class="notification-form-panel glass-subcard h-full min-h-0 rounded-[1.875rem] p-6">
-        <el-form
-          ref="formRef"
-          :model="form"
-          :rules="rules"
-          label-position="top"
-          @submit.prevent
-        >
-          <el-form-item label="当前用户">
-            <el-input :model-value="username || '未登录'" disabled>
-              <template #prefix>
-                <el-icon><User /></el-icon>
-              </template>
-            </el-input>
+        <el-form ref="formRef" :model="form" :rules="rules" label-position="top" @submit.prevent>
+          <el-form-item label="QQ 号（通过 HomeNAS SnowLuma / OneBot 推送）" prop="qqTarget">
+            <el-input v-model="form.qqTarget" clearable placeholder="例如：1251739657" />
+            <div class="field-help">
+              后端 OneBot 状态：<strong>{{ channelState.oneBotConfigured ? '已接入' : '未配置 ONEBOT_API_URL' }}</strong>
+            </div>
           </el-form-item>
 
-          <el-form-item label="通知邮箱" prop="email">
-            <el-input
-              v-model="form.email"
-              clearable
-              placeholder="例如：ops-team@qq.com"
-              @keyup.enter="handleSave"
-            >
+          <el-form-item label="通知邮箱（SMTP）" prop="email">
+            <el-input v-model="form.email" clearable placeholder="例如：ops-team@qq.com">
               <template #prefix>
                 <el-icon><Message /></el-icon>
               </template>
             </el-input>
-            <div class="mt-2 text-xs text-ui-subtext">
-              留空保存可清空当前邮箱。
+            <div class="field-help">
+              后端 SMTP 状态：<strong>{{ channelState.mailConfigured ? '已接入' : '未配置 MAIL_USERNAME / MAIL_PASSWORD' }}</strong>
             </div>
           </el-form-item>
 
+          <el-form-item label="自定义 Webhook（可选，支持 Bark / ntfy / 飞书 / 钉钉等）" prop="webhookUrl">
+            <el-input v-model="form.webhookUrl" clearable placeholder="https://..." />
+          </el-form-item>
+
           <el-form-item>
-            <div class="flex flex-wrap gap-3">
+            <div class="form-actions">
               <el-button type="primary" :loading="saving" @click="handleSave">
                 <el-icon class="mr-1"><Check /></el-icon>
-                保存设置
+                保存全部设置
               </el-button>
-              <el-button class="mail-action-button" :loading="testing" @click="handleTestMail">
-                <el-icon class="mr-1"><Promotion /></el-icon>
+              <el-button :loading="testingChannel === 'qq'" :disabled="!form.qqTarget" @click="handleTest('qq')">
+                测试 QQ 推送
+              </el-button>
+              <el-button :loading="testingChannel === 'email'" :disabled="!form.email" @click="handleTest('email')">
                 测试邮件
               </el-button>
-              <el-button class="mail-action-button" :disabled="!form.email" @click="handleClear">
-                <el-icon class="mr-1"><Delete /></el-icon>
-                清空输入
-              </el-button>
-              <el-button class="mail-action-button" :disabled="!savedEmail" @click="handleRestoreSaved">
-                <el-icon class="mr-1"><RefreshLeft /></el-icon>
-                恢复
+              <el-button :loading="testingChannel === 'webhook'" :disabled="!form.webhookUrl" @click="handleTest('webhook')">
+                测试 Webhook
               </el-button>
             </div>
           </el-form-item>
         </el-form>
-        
-        <div style="margin: 1.25rem 0 0 0.625rem">
-        <p class="text-xl">注意：</p>
-        <div style="margin-left:0.625rem" class="mt-3 text-base text-ui-subtext">
-        <p>同一问题连续两次高风险才会发送邮件，冷却 30 分钟。</p>
-        <p>用户收到信息后请尽快检查服务器，本项目不能完美解决高风险问题</p>
-        <p>如遇到难解决的问题，联系管理员解决</p>
-        <p>管理员邮箱为**********@**.com</p>
-        </div>
+
+        <div class="delivery-preview soft-panel">
+          <div class="delivery-icon">🔔</div>
+          <div>
+            <span>最近一次测试状态</span>
+            <strong>{{ lastTestMessage || '保存配置后可点击上方按钮分别测试各通知通道。' }}</strong>
+          </div>
         </div>
       </section>
 
-      <section class="status-panel glass-subcard h-full min-h-0 rounded-[1.875rem] p-5">
-        <div class="mb-4 font-semibold text-ui-text">当前状态</div>
-
-        <el-descriptions class="status-plain-descriptions" :column="1">
-          <el-descriptions-item label="当前用户">
-            {{ username || '未登录' }}
-          </el-descriptions-item>
-          <el-descriptions-item label="已保存邮箱">
-            <span class="break-all">{{ savedEmail || '暂未保存' }}</span>
-          </el-descriptions-item>
-          <el-descriptions-item label="本次发送对象">
-            <span class="break-all">{{ effectiveEmail || '未指定' }}</span>
-          </el-descriptions-item>
-          <el-descriptions-item label="最近测试状态">
-            {{ lastTestMessage || '尚未测试邮件' }}
-          </el-descriptions-item>
-        </el-descriptions>
-
-        <el-alert
-          class="mt-4"
-          :type="savedEmail ? 'success' : 'warning'"
-          :closable="false"
-          show-icon
-          :title="savedEmail ? '已配置邮箱，可发送通知。' : '未配置邮箱，当前不会自动通知。'"
-        />
+      <section class="section-card notification-rules-panel">
+        <div class="section-header">
+          <div>
+            <div class="section-eyebrow">Delivery policy</div>
+            <h3>推送策略</h3>
+            <p>轻量防骚扰设计，只推送高风险事件。</p>
+          </div>
+        </div>
+        <div class="rule-list">
+          <div class="rule-item"><span>01</span><div><strong>高危触发</strong><p>仅当服务器离线或 DeepSeek 4.1 判定日志为「高风险」时自动推送。</p></div></div>
+          <div class="rule-item"><span>02</span><div><strong>冷却防刷屏</strong><p>同一服务器的同一组件默认 30 分钟冷却期，避免反复告警轰炸。</p></div></div>
+          <div class="rule-item"><span>03</span><div><strong>哈希省 Token</strong><p>定时日志扫描若未发现新增日志变化，自动跳过 AI 调用与重复告警。</p></div></div>
+        </div>
+        <div class="saved-contact">
+          <span>已保存接收目标</span>
+          <strong>QQ: {{ saved.qqTarget || '未设置' }} · 邮箱: {{ saved.email || '未设置' }}</strong>
+        </div>
       </section>
     </div>
   </div>
@@ -121,12 +103,24 @@ import { getAlertContact, saveAlertContact, sendAlertTestMail } from '../api/ale
 const formRef = ref(null)
 const loadingContact = ref(false)
 const saving = ref(false)
-const testing = ref(false)
-const savedEmail = ref('')
+const testingChannel = ref('')
 const lastTestMessage = ref('')
+
+const saved = reactive({
+  email: '',
+  qqTarget: '',
+  webhookUrl: '',
+})
+
+const channelState = reactive({
+  mailConfigured: false,
+  oneBotConfigured: false,
+})
 
 const form = reactive({
   email: '',
+  qqTarget: '',
+  webhookUrl: '',
 })
 
 const rules = {
@@ -134,17 +128,10 @@ const rules = {
     {
       validator: (_rule, value, callback) => {
         const text = String(value || '').trim()
-        if (!text) {
-          callback()
-          return
+        if (!text) return callback()
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)) {
+          return callback(new Error('请输入有效的邮箱地址'))
         }
-
-        const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-        if (!emailPattern.test(text)) {
-          callback(new Error('请输入有效的邮箱地址'))
-          return
-        }
-
         callback()
       },
       trigger: ['blur', 'change'],
@@ -155,128 +142,77 @@ const rules = {
 const username = computed(() => {
   try {
     const raw = localStorage.getItem('user')
-    if (!raw) return ''
-    return JSON.parse(raw)?.username || ''
-  } catch (error) {
+    return raw ? (JSON.parse(raw)?.username || '') : ''
+  } catch {
     return ''
   }
 })
 
-const effectiveEmail = computed(() => {
-  return String(form.email || '').trim() || savedEmail.value || ''
-})
-
-const contactStatusText = computed(() => (
-  savedEmail.value ? '已配置收件邮箱' : '未配置收件邮箱'
-))
-
-const contactStatusType = computed(() => (
-  savedEmail.value ? 'success' : 'info'
-))
-
-async function validateEmailFieldIfNeeded() {
-  const text = String(form.email || '').trim()
-  if (!text || !formRef.value) {
-    return true
-  }
-
-  try {
-    await formRef.value.validateField('email')
-    return true
-  } catch {
-    return false
-  }
-}
+const hasAnyChannel = computed(() => Boolean(saved.email || saved.qqTarget || saved.webhookUrl))
 
 async function loadContact() {
-  if (!username.value) return
-
   loadingContact.value = true
   try {
     const data = await getAlertContact(username.value)
-    savedEmail.value = String(data?.email || '').trim()
-    form.email = savedEmail.value
+    saved.email = String(data?.email || '').trim()
+    saved.qqTarget = String(data?.qqTarget || '').trim()
+    saved.webhookUrl = String(data?.webhookUrl || '').trim()
+    channelState.mailConfigured = Boolean(data?.mailConfigured)
+    channelState.oneBotConfigured = Boolean(data?.oneBotConfigured)
+    form.email = saved.email
+    form.qqTarget = saved.qqTarget
+    form.webhookUrl = saved.webhookUrl
   } catch (error) {
-    ElMessage.error(error?.message || '读取紧急联系人邮箱失败')
+    ElMessage.error(error?.message || '读取通知设置失败')
   } finally {
     loadingContact.value = false
   }
 }
 
 async function handleSave() {
-  if (!username.value) {
-    ElMessage.error('未识别当前用户')
-    return
+  if (form.email && formRef.value) {
+    try {
+      await formRef.value.validateField('email')
+    } catch {
+      return
+    }
   }
-
-  const valid = await validateEmailFieldIfNeeded()
-  if (!valid) {
-    return
-  }
-
   saving.value = true
   try {
     const data = await saveAlertContact({
-      username: username.value,
-      email: String(form.email || '').trim(),
+      email: form.email.trim(),
+      qqTarget: form.qqTarget.trim(),
+      webhookUrl: form.webhookUrl.trim(),
     })
-    savedEmail.value = String(data?.email || '').trim()
-    form.email = savedEmail.value
-    lastTestMessage.value = ''
-    ElMessage.success(savedEmail.value ? '通知邮箱已保存' : '通知邮箱已清空')
+    saved.email = String(data?.email || '').trim()
+    saved.qqTarget = String(data?.qqTarget || '').trim()
+    saved.webhookUrl = String(data?.webhookUrl || '').trim()
+    ElMessage.success('告警通知设置已保存')
   } catch (error) {
-    ElMessage.error(error?.message || '保存通知邮箱失败')
+    ElMessage.error(error?.message || '保存失败')
   } finally {
     saving.value = false
   }
 }
 
-async function handleTestMail() {
-  if (!username.value) {
-    ElMessage.error('未识别当前用户')
-    return
-  }
-
-  const targetEmail = effectiveEmail.value
-  if (!targetEmail) {
-    ElMessage.warning('请先输入邮箱，或先保存一个通知邮箱')
-    return
-  }
-
-  const valid = await validateEmailFieldIfNeeded()
-  if (!valid) {
-    return
-  }
-
-  testing.value = true
+async function handleTest(channel) {
+  testingChannel.value = channel
   try {
     await sendAlertTestMail({
-      username: username.value,
-      email: String(form.email || '').trim(),
+      channel,
+      email: form.email.trim(),
+      qqTarget: form.qqTarget.trim(),
+      webhookUrl: form.webhookUrl.trim(),
     })
-    lastTestMessage.value = `测试邮件已发送到 ${targetEmail}`
-    ElMessage.success('测试邮件已发送，请检查收件箱')
+    const labelMap = { qq: 'QQ 推送', email: '邮件', webhook: 'Webhook' }
+    lastTestMessage.value = `${labelMap[channel]}测试发送成功`
+    ElMessage.success(lastTestMessage.value)
   } catch (error) {
-    const message = String(error?.message || '')
-    if (message.includes('timeout')) {
-      lastTestMessage.value = `请求等待超时，邮件可能已发送到 ${targetEmail}`
-      ElMessage.warning('请求等待超时，邮件可能已经发出，请检查收件箱')
-    } else {
-      ElMessage.error(error?.message || '测试邮件失败')
-    }
+    lastTestMessage.value = `测试失败：${error?.message || '未知错误'}`
+    ElMessage.error(lastTestMessage.value)
   } finally {
-    testing.value = false
+    testingChannel.value = ''
   }
-}
-
-function handleClear() {
-  form.email = ''
-  formRef.value?.clearValidate('email')
-}
-
-function handleRestoreSaved() {
-  form.email = savedEmail.value
-  formRef.value?.clearValidate('email')
 }
 
 onMounted(() => {
@@ -285,95 +221,6 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.notification-page {
-  display: flex;
-  flex-direction: column;
-}
-
-.notification-body-grid {
-  display: grid;
-  flex: 1;
-  min-height: 0;
-  gap: 1.25rem;
-  align-items: stretch;
-  grid-template-columns: minmax(0, 1.55fr) minmax(18.75rem, 0.95fr);
-}
-
-.notification-form-panel {
-  display: flex;
-  min-height: 0;
-  flex-direction: column;
-}
-
-.status-panel {
-  display: flex;
-  min-height: 0;
-  flex-direction: column;
-  min-width: 0;
-  border: 1px solid rgba(255, 255, 255, 0.26);
-}
-
-.status-plain-descriptions :deep(.el-descriptions__body) {
-  background: transparent;
-  padding: 0.625rem 0.625rem 0.625rem 1.25rem;
-}
-
-.status-plain-descriptions :deep(.el-descriptions__table) {
-  background: transparent;
-}
-
-.status-plain-descriptions :deep(.el-descriptions__cell) {
-  background: transparent !important;
-  border: 0 !important;
-  box-shadow: none !important;
-  padding: 0.5rem 0;
-}
-
-.status-plain-descriptions :deep(.el-descriptions__label) {
-  width: 5.5rem;
-  color: #5f6f87;
-  font-weight: 500;
-}
-
-.status-plain-descriptions :deep(.el-descriptions__content) {
-  color: #0f172a;
-}
-
-.status-plain-descriptions {
-  flex: 1;
-}
-
-.mail-action-button {
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.18),
-    0 0.875rem 1.625rem -1.125rem rgba(88, 110, 148, 0.22),
-    0 0 0 1px rgba(176, 197, 228, 0.16);
-}
-
-.custom-scrollbar::-webkit-scrollbar {
-  width: 0.375rem;
-}
-
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background-color: #c7d6ea;
-  border-radius: 62.4375rem;
-}
-
-@media (max-width: 1023px) {
-  .notification-body-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 1280px) {
-  .notification-form-panel,
-  .status-panel {
-    border-radius: 1.5rem;
-  }
-}
+.notification-page{display:grid;gap:1.25rem}.notification-hero{background:linear-gradient(135deg,#fffdf6 0%,#edf8ec 100%)}.notification-body-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(19rem,.75fr);gap:1.25rem;align-items:start}.notification-form-panel,.notification-rules-panel{min-width:0}.account-chip{display:inline-flex;align-items:center;border-radius:999px;background:#f3eddb;color:#725d42;padding:.45rem .75rem;font-size:.76rem;font-weight:750}.field-help{margin-top:.35rem;color:var(--color-ui-subtext);font-size:.75rem}.form-actions{display:flex;flex-wrap:wrap;gap:.65rem}.delivery-preview{display:flex;align-items:center;gap:.9rem;margin-top:.7rem;padding:1rem}.delivery-icon{display:grid;width:3rem;height:3rem;flex:0 0 auto;place-items:center;border-radius:17px;background:#e4f7f3;color:#158f84;font-size:1.25rem}.delivery-preview>div:last-child{display:grid;gap:.18rem;min-width:0}.delivery-preview span{color:var(--color-ui-subtext);font-size:.72rem}.delivery-preview strong{color:var(--color-ui-text);font-size:.86rem}.rule-list{display:grid;gap:.75rem}.rule-item{display:grid;grid-template-columns:auto 1fr;gap:.8rem;padding:.9rem;border:1px solid var(--color-ui-border);border-radius:17px;background:#fffdf7}.rule-item>span{display:grid;width:2.25rem;height:2.25rem;place-items:center;border-radius:13px;background:#fff4d6;color:#ad7c08;font-size:.72rem;font-weight:900}.rule-item strong{color:var(--color-ui-text);font-size:.86rem}.rule-item p{margin:.2rem 0 0;color:var(--color-ui-subtext);font-size:.75rem;line-height:1.55}.saved-contact{display:grid;gap:.2rem;margin:1rem 0 0;padding:.9rem 1rem;border-radius:16px;background:#f3eddb}.saved-contact span{color:var(--color-ui-subtext);font-size:.72rem}.saved-contact strong{overflow-wrap:anywhere;color:var(--color-ui-text);font-size:.84rem}
+@media(max-width:900px){.notification-body-grid{grid-template-columns:1fr}}
 </style>
-

@@ -42,7 +42,9 @@
         </div>
         <div class="context-metric context-metric--target">
           <span class="context-metric__label">目标服务器</span>
-          <strong class="context-metric__mono" :title="serverIp || '未选择'">{{ serverIp || '未选择' }}</strong>
+          <strong class="context-metric__mono" :title="serverIp ? formatServerLabel(serverIp, currentServerAlias) : '未选择'">
+            {{ serverIp ? formatServerLabel(serverIp, currentServerAlias) : '未选择' }}
+          </strong>
         </div>
         <div class="context-metric">
           <span class="context-metric__label">连接状态</span>
@@ -98,8 +100,10 @@
             </div>
             <div class="target-summary__copy">
               <span>当前目标（独立工作目录）</span>
-              <strong>{{ serverIp || '尚未选择服务器' }}</strong>
-              <small>{{ username ? `SSH 用户：${username}` : '选择保存连接，或展开连接信息手动填写' }}</small>
+              <strong>{{ currentServerAlias || serverIp || '尚未选择服务器' }}</strong>
+              <small>
+                {{ currentServerAlias && serverIp ? `${serverIp} · ` : '' }}{{ username ? `SSH 用户：${username}` : '选择保存连接，或展开连接信息手动填写' }}
+              </small>
             </div>
           </div>
 
@@ -476,6 +480,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { listConfigs } from '../api/diagnosis'
+import { formatServerLabel } from '../utils/serverAlias'
 import {
   getOpsStatus,
   stopOpenCodeEngine,
@@ -526,6 +531,12 @@ const isAgentRunning = ref(false)
 const selectedSavedConnection = ref('')
 const savedConnections = ref([])
 const savedConnectionsLoaded = ref(false)
+const currentServerAlias = computed(() => {
+  const target = String(serverIp.value || '').trim()
+  if (!target) return ''
+  const matched = savedConnections.value.find(item => item.serverIp === target)
+  return matched?.serverAlias || ''
+})
 const pendingTaskHandled = ref(false)
 
 const input = ref('')
@@ -1358,6 +1369,7 @@ const loadSavedConnections = async () => {
     const unique = new Map()
     configs.forEach(item => {
       const ip = item?.serverIp || ''
+      const alias = String(item?.serverAlias || '').trim()
       const user = item?.username || ''
       const pass = item?.password || ''
       const pkey = item?.privateKey || ''
@@ -1367,15 +1379,21 @@ const loadSavedConnections = async () => {
         unique.set(key, {
           id: key,
           serverIp: ip,
+          serverAlias: alias,
           username: user,
           password: pass,
           privateKey: pkey,
-          label: `${ip} | ${user}`,
+          label: alias ? `${alias} · ${ip} | ${user}` : `${ip} | ${user}`,
         })
       }
     })
     savedConnections.value = Array.from(unique.values())
-    if (!serverIp.value && savedConnections.value.length > 0) {
+    const queryServer = String(route.query.server || '').trim()
+    const queryMatch = queryServer ? savedConnections.value.find(item => item.serverIp === queryServer) : null
+    if (queryMatch) {
+      selectedSavedConnection.value = queryMatch.id
+      handleSavedConnectionChange(queryMatch.id)
+    } else if (!serverIp.value && savedConnections.value.length > 0) {
       selectedSavedConnection.value = savedConnections.value[0].id
       handleSavedConnectionChange(savedConnections.value[0].id)
     }

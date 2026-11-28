@@ -75,7 +75,7 @@
             <p class="monitor-panel-eyebrow">Machine</p>
             <h3>主机信息</h3>
           </div>
-          <span>{{ selectedServer || '当前服务器' }}</span>
+          <span>{{ selectedServerLabel }}</span>
         </header>
 
         <dl class="monitor-system-list">
@@ -136,7 +136,7 @@
               </span>
               <span class="monitor-alert-summary">{{ getCompactAlertSummary(info.errorSummary) }}</span>
               <span class="monitor-alert-meta">
-                <span>{{ info.serverIp || '未知服务器' }}</span>
+                <span>{{ formatServerLabel(info.serverIp, info.serverAlias || selectedServerAlias) || '未知服务器' }}</span>
                 <span>{{ formatDate(info.createdAt) }}</span>
               </span>
             </span>
@@ -156,6 +156,7 @@ import {
   normalizeMonitorSettings,
   normalizeRiskLevel,
 } from '../utils/dashboardHealth'
+import { formatServerLabel } from '../utils/serverAlias'
 
 const props = defineProps({
   healthState: {
@@ -185,6 +186,10 @@ const props = defineProps({
     default: () => [],
   },
   selectedServer: {
+    type: String,
+    default: '',
+  },
+  selectedServerAlias: {
     type: String,
     default: '',
   },
@@ -227,6 +232,9 @@ const formatTrendTimeLabel = value => {
 }
 
 const totalHistoryDuration = computed(() => formatDurationFromSamples(props.historyData.length))
+const selectedServerLabel = computed(() => (
+  props.selectedServer ? formatServerLabel(props.selectedServer, props.selectedServerAlias) : '当前服务器'
+))
 
 const monitorChartRef = ref(null)
 let monitorChartInstance = null

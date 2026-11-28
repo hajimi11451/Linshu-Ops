@@ -21,7 +21,7 @@
 
     <section class="section-card filter-card">
       <div class="filter-grid">
-        <el-input v-model="filters.serverIp" clearable placeholder="筛选服务器 IP" />
+        <el-input v-model="filters.serverIp" clearable placeholder="筛选服务器别名或 IP" />
         <el-input v-model="filters.component" clearable placeholder="筛选组件" />
         <el-input v-model="filters.keyword" clearable placeholder="搜索问题或处理方案" />
       </div>
@@ -48,9 +48,12 @@
               <div class="time-cell"><span class="time-dot"></span>{{ formatDate(row.processTime) }}</div>
             </template>
           </el-table-column>
-          <el-table-column prop="serverIp" label="服务器 IP" min-width="150">
+          <el-table-column prop="serverIp" label="服务器" min-width="175">
             <template #default="{ row }">
-              <span class="mono-text">{{ row.serverIp || '-' }}</span>
+              <div>
+                <div v-if="row.serverAlias" class="font-semibold">{{ row.serverAlias }}</div>
+                <span class="mono-text">{{ row.serverIp || '-' }}</span>
+              </div>
             </template>
           </el-table-column>
           <el-table-column prop="component" label="组件" min-width="140">
@@ -113,8 +116,8 @@
             <strong>{{ formatDate(selectedProcess.processTime) }}</strong>
           </div>
           <div class="soft-panel detail-meta">
-            <span>服务器 IP</span>
-            <strong class="mono-text">{{ selectedProcess.serverIp || '-' }}</strong>
+            <span>服务器</span>
+            <strong class="mono-text">{{ selectedProcess.serverAlias ? `${selectedProcess.serverAlias} (${selectedProcess.serverIp})` : (selectedProcess.serverIp || '-') }}</strong>
           </div>
           <div class="soft-panel detail-meta">
             <span>组件</span>
@@ -166,16 +169,18 @@ const filteredList = computed(() => {
 
   return sortedList.value.filter(item => {
     const itemServerIp = String(item?.serverIp || '').trim().toLowerCase()
+    const itemServerAlias = String(item?.serverAlias || '').trim().toLowerCase()
     const itemComponent = String(item?.component || '').trim().toLowerCase()
     const itemProblemLog = String(item?.problemLog || '').trim().toLowerCase()
     const itemProcessMethod = String(item?.processMethod || '').trim().toLowerCase()
 
-    const matchesServer = !serverIp || itemServerIp.includes(serverIp)
+    const matchesServer = !serverIp || itemServerIp.includes(serverIp) || itemServerAlias.includes(serverIp)
     const matchesComponent = !component || itemComponent.includes(component)
     const matchesKeyword = !keyword
       || itemProblemLog.includes(keyword)
       || itemProcessMethod.includes(keyword)
       || itemServerIp.includes(keyword)
+      || itemServerAlias.includes(keyword)
       || itemComponent.includes(keyword)
 
     return matchesServer && matchesComponent && matchesKeyword

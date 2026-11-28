@@ -103,6 +103,24 @@ export function resumeServerMonitor(serverIp, appUsername) {
   })
 }
 
+export function setServerAlias(serverIp, alias) {
+  return request({
+    url: '/diagnosis/server-monitor/alias',
+    method: 'post',
+    data: {
+      serverIp,
+      alias: alias || ''
+    }
+  })
+}
+
+export function listServerAliases() {
+  return request({
+    url: '/diagnosis/server-monitor/aliases',
+    method: 'get'
+  })
+}
+
 export function updateConfigStatus(id, isEnabled, appUsername) {
   return request({
     url: '/diagnosis/config/status',

@@ -41,8 +41,24 @@
 
         <el-form :model="config" label-position="top">
           <div class="form-grid">
-            <el-form-item label="服务器 IP（支持 IP:端口）" prop="serverIp">
-              <el-input v-model="config.serverIp" placeholder="例如 192.168.5.12 或 186.244.238.93:9178" clearable @input="invalidatePathVerification" />
+            <el-form-item label="服务器（可下拉选择已接入主机，或直接输入 IP:端口）" prop="serverIp">
+              <el-select
+                v-model="config.serverIp"
+                filterable
+                allow-create
+                default-first-option
+                clearable
+                placeholder="选择已接入服务器，或输入 IP:端口"
+                style="width: 100%"
+                @change="invalidatePathVerification"
+              >
+                <el-option
+                  v-for="srv in knownServerOptions"
+                  :key="srv.serverIp"
+                  :label="srv.label"
+                  :value="srv.serverIp"
+                />
+              </el-select>
             </el-form-item>
             <el-form-item label="SSH 用户名（已接入可留空）">
               <el-input v-model="config.username" placeholder="留空自动复用已保存服务器凭据" clearable @input="invalidatePathVerification" />
@@ -98,11 +114,14 @@
 
       <div class="diagnosis-table-wrap">
         <el-table :data="logMonitorList" style="width: 100%" v-loading="listLoading">
-          <el-table-column prop="serverIp" label="服务器" min-width="175">
+          <el-table-column prop="serverIp" label="服务器" min-width="195">
             <template #default="{ row }">
               <div class="server-cell">
                 <span class="server-dot"></span>
-                <span class="mono-text">{{ row.serverIp }}</span>
+                <div>
+                  <div v-if="row.serverAlias" class="font-semibold">{{ row.serverAlias }}</div>
+                  <span class="mono-text">{{ row.serverIp }}</span>
+                </div>
               </div>
             </template>
           </el-table-column>
@@ -177,7 +196,7 @@
         <div class="drawer-head">
           <div>
             <h3>{{ activeRow?.component || '项目日志' }}</h3>
-            <p class="mono-text">{{ activeRow?.serverIp }} · {{ activeRow?.configValue }}</p>
+            <p class="mono-text">{{ formatServerLabel(activeRow?.serverIp, activeRow?.serverAlias) }} · {{ activeRow?.configValue }}</p>
           </div>
           <div class="drawer-actions">
             <el-select v-model="logLines" size="small" style="width: 105px" @change="loadLiveLogs">
@@ -229,6 +248,7 @@
 import { computed, ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getLogPath, addConfig, listConfigs, deleteConfig, updateConfigStatus, readProjectLogs, executeDiagnosis } from '../api/diagnosis'
+import { formatServerLabel } from '../utils/serverAlias'
 
 const config = reactive({
   serverIp: '',
@@ -258,6 +278,16 @@ const aiAnalyzing = ref(false)
 const aiResult = ref(null)
 
 const logMonitorList = computed(() => monitorList.value.filter(item => item?.configKey !== 'system_monitor'))
+const knownServerOptions = computed(() => {
+  const seen = new Map()
+  monitorList.value.forEach(item => {
+    const ip = String(item?.serverIp || '').trim()
+    if (!ip || seen.has(ip)) return
+    const alias = String(item?.serverAlias || '').trim()
+    seen.set(ip, { serverIp: ip, alias, label: formatServerLabel(ip, alias) })
+  })
+  return Array.from(seen.values())
+})
 const activeMonitorCount = computed(() => logMonitorList.value.filter(item => Number(item?.isEnabled) !== 0).length)
 const pausedMonitorCount = computed(() => logMonitorList.value.filter(item => Number(item?.isEnabled) === 0).length)
 

@@ -25,7 +25,10 @@
           </div>
         </div>
         <div class="incident-meta-grid">
-          <div class="soft-panel incident-meta"><span>服务器</span><strong class="mono-text">{{ info.serverIp || '-' }}</strong></div>
+          <div class="soft-panel incident-meta">
+            <span>服务器</span>
+            <strong class="mono-text">{{ info.serverAlias ? `${info.serverAlias} (${info.serverIp})` : (info.serverIp || '-') }}</strong>
+          </div>
           <div class="soft-panel incident-meta"><span>组件</span><strong>{{ info.component || '-' }}</strong></div>
           <div class="soft-panel incident-meta"><span>风险等级</span><el-tag :type="getTagType(info.riskLevel)" effect="light">{{ formattedRiskLevel }}风险</el-tag></div>
         </div>

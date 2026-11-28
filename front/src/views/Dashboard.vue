@@ -102,11 +102,12 @@
       </div>
 
       <div v-else class="dashboard-server-grid">
-        <button
+        <div
           v-for="item in serverCards"
           :key="item.key"
           :ref="element => setServerCardRef(element, item.serverIp)"
-          type="button"
+          role="button"
+          tabindex="0"
           class="dashboard-server-card"
           :class="[
             `dashboard-server-card--${item.health.level}`,
@@ -114,6 +115,8 @@
           ]"
           :aria-pressed="selectedServer === item.serverIp"
           @click="openServerDetail(item.serverIp)"
+          @keydown.enter.prevent="openServerDetail(item.serverIp)"
+          @keydown.space.prevent="openServerDetail(item.serverIp)"
         >
           <span class="dashboard-server-card__header">
             <span class="dashboard-server-card__identity">
@@ -125,8 +128,24 @@
                 </svg>
               </span>
               <span class="dashboard-server-card__copy">
-                <strong>{{ item.serverIp }}</strong>
-                <small>{{ item.subtitle }}</small>
+                <span class="dashboard-server-title-row">
+                  <strong :class="{ 'is-alias': !!item.alias }" :title="item.alias ? `${item.alias} (${item.serverIp})` : item.serverIp">
+                    {{ item.alias || item.serverIp }}
+                  </strong>
+                  <button
+                    type="button"
+                    class="server-alias-edit-btn"
+                    :title="item.alias ? '修改服务器别名' : '设置服务器别名'"
+                    :aria-label="`为 ${item.serverIp} 设置别名`"
+                    @click.stop="openAliasDialog(item.serverIp)"
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                      <path d="M12 20h9M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5Z" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+                </span>
+                <small v-if="item.alias" class="dashboard-server-ip-sub">{{ item.serverIp }} · {{ item.subtitle }}</small>
+                <small v-else>{{ item.subtitle }}</small>
               </span>
             </span>
             <span class="dashboard-monitor-pill" :class="item.monitorEnabled ? 'is-running' : 'is-paused'">
@@ -161,7 +180,7 @@
             <small>更新于 {{ item.lastUpdated }}</small>
             <span>查看详情 <span aria-hidden="true">→</span></span>
           </span>
-        </button>
+        </div>
       </div>
     </section>
 
@@ -176,7 +195,10 @@
           </button>
           <div>
             <p class="dashboard-section-eyebrow">Server detail</p>
-            <h2>{{ selectedServer }}</h2>
+            <div class="dashboard-detail-title-row">
+              <h2 :class="{ 'is-alias': !!selectedServerAlias }">{{ selectedServerAlias || selectedServer }}</h2>
+              <span v-if="selectedServerAlias" class="dashboard-detail-ip-chip">{{ selectedServer }}</span>
+            </div>
             <p class="dashboard-detail-status" :class="selectedMonitorEnabled ? 'is-running' : 'is-paused'">
               <span class="dashboard-status-dot" aria-hidden="true"></span>
               {{ selectedMonitorEnabled ? '系统监控采集中' : '系统监控已暂停' }}
@@ -185,6 +207,9 @@
         </div>
 
         <div class="dashboard-detail-actions">
+          <el-button @click="openAliasDialog(selectedServer)">
+            {{ selectedServerAlias ? '修改别名' : '设置别名' }}
+          </el-button>
           <el-button :loading="stoppingMonitor" @click="handleStopServerMonitor">
             {{ selectedMonitorEnabled ? '暂停监控' : '恢复监控' }}
           </el-button>
@@ -202,6 +227,7 @@
         :loading-info="loadingInfo"
         :server-list="serverList"
         :selected-server="selectedServer"
+        :selected-server-alias="selectedServerAlias"
         :loading-monitor="loadingMonitor"
         :current-info="currentInfo"
         :history-data="historyData"
@@ -236,14 +262,25 @@
       </template>
 
       <el-form class="add-server-form" label-position="top" @submit.prevent>
-        <el-form-item label="服务器 IP">
-          <el-input
-            v-model="addMonitorForm.serverIp"
-            placeholder="例如 192.168.1.10 或 192.168.1.10:22"
-            clearable
-            autocomplete="off"
-          />
-        </el-form-item>
+        <div class="add-server-form__credentials">
+          <el-form-item label="服务器别名（可选）">
+            <el-input
+              v-model="addMonitorForm.serverAlias"
+              placeholder="例如 HomeNAS、新加坡网关"
+              maxlength="64"
+              clearable
+              autocomplete="off"
+            />
+          </el-form-item>
+          <el-form-item label="服务器 IP">
+            <el-input
+              v-model="addMonitorForm.serverIp"
+              placeholder="例如 192.168.1.10 或 192.168.1.10:22"
+              clearable
+              autocomplete="off"
+            />
+          </el-form-item>
+        </div>
 
         <div class="add-server-form__credentials">
           <el-form-item label="SSH 用户名">
@@ -302,7 +339,7 @@
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { addServerMonitor, resumeServerMonitor, stopServerMonitor } from '../api/diagnosis'
+import { addServerMonitor, resumeServerMonitor, setServerAlias, stopServerMonitor } from '../api/diagnosis'
 import { selectAllInfo } from '../api/info'
 import { getSystemDashboard } from '../api/monitor'
 import DashboardOverviewDetail from '../components/DashboardOverviewDetail.vue'
@@ -325,6 +362,7 @@ const loadingInfo = ref(false)
 const currentInfo = ref({})
 const historyData = ref([])
 const serverList = ref([])
+const serverAliases = ref({})
 const selectedServer = ref('')
 const serverMonitorMap = ref({})
 const loadingMonitor = ref(false)
@@ -344,6 +382,7 @@ const defaultMonitorSettings = () => ({
 })
 
 const addMonitorForm = reactive({
+  serverAlias: '',
   serverIp: '',
   username: '',
   password: '',
@@ -507,6 +546,8 @@ const selectedMonitorEnabled = computed(() => {
   return snapshot.monitorEnabled !== false
 })
 
+const selectedServerAlias = computed(() => (serverAliases.value[selectedServer.value] || '').trim())
+
 const serverCards = computed(() => serverList.value.map(serverIp => {
   const snapshot = serverMonitorMap.value[serverIp] || {}
   const serverInfoList = getServerInfoList(serverIp)
@@ -515,6 +556,7 @@ const serverCards = computed(() => serverList.value.map(serverIp => {
   return {
     key: serverIp,
     serverIp,
+    alias: (serverAliases.value[serverIp] || '').trim(),
     subtitle: snapshot.monitorEnabled === false
       ? '检测已暂停，保留最近一次数据'
       : (snapshot.current?.os || '等待首次系统监控采样'),
@@ -623,6 +665,9 @@ const refreshDashboard = async preferredServer => {
   try {
     const overview = await getSystemDashboard(preferredServer || selectedServer.value)
     const nextServerList = Array.from(new Set((overview?.servers || []).filter(Boolean)))
+    if (overview?.serverAliases && typeof overview.serverAliases === 'object') {
+      serverAliases.value = { ...overview.serverAliases }
+    }
 
     serverList.value = nextServerList
 
@@ -703,11 +748,41 @@ const handleRefreshSelectedServer = async () => {
 }
 
 const goToAssistant = () => {
-  router.push('/ops-assistant')
+  router.push(selectedServer.value ? { path: '/ops-assistant', query: { server: selectedServer.value } } : '/ops-assistant')
+}
+
+const openAliasDialog = async serverIp => {
+  if (!serverIp) return
+  const currentAlias = (serverAliases.value[serverIp] || '').trim()
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `为服务器 ${serverIp} 设置方便记忆的别名（留空保存可清除别名）`,
+      '设置服务器别名',
+      {
+        confirmButtonText: '保存',
+        cancelButtonText: '取消',
+        inputValue: currentAlias,
+        inputPlaceholder: '例如 HomeNAS、新加坡网关、香港博客',
+      },
+    )
+    const nextAlias = String(value || '').trim()
+    await setServerAlias(serverIp, nextAlias)
+    const updated = { ...serverAliases.value }
+    if (nextAlias) {
+      updated[serverIp] = nextAlias
+    } else {
+      delete updated[serverIp]
+    }
+    serverAliases.value = updated
+    ElMessage.success(nextAlias ? `已将 ${serverIp} 命名为「${nextAlias}」` : `已清除 ${serverIp} 的别名`)
+  } catch {
+    // cancelled or error toast handled by request interceptor
+  }
 }
 
 const resetAddMonitorForm = () => {
   Object.assign(addMonitorForm, {
+    serverAlias: '',
     serverIp: '',
     username: '',
     password: '',
@@ -727,6 +802,7 @@ const handleAddDialogClosed = () => {
 }
 
 const submitAddServerMonitor = async () => {
+  const serverAlias = (addMonitorForm.serverAlias || '').trim()
   const serverIp = addMonitorForm.serverIp.trim()
   const username = addMonitorForm.username.trim()
   const password = addMonitorForm.password
@@ -741,6 +817,7 @@ const submitAddServerMonitor = async () => {
 
   try {
     await addServerMonitor({
+      serverAlias,
       serverIp,
       username,
       password,
@@ -1130,6 +1207,13 @@ onUnmounted(() => {
   min-width: 0;
 }
 
+.dashboard-server-title-row {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 5px;
+}
+
 .dashboard-server-card__copy strong {
   display: block;
   overflow: hidden;
@@ -1139,15 +1223,54 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
+.dashboard-server-card__copy strong.is-alias {
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.server-alias-edit-btn {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--app-text-muted, #8f806d);
+  cursor: pointer;
+  opacity: 0.72;
+  transition: all 150ms ease;
+}
+
+.server-alias-edit-btn:hover {
+  opacity: 1;
+  color: var(--app-primary-active, #109b8f);
+  background: var(--app-primary-soft, #dff6f1);
+  border-color: #bee8e1;
+}
+
+.server-alias-edit-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
 .dashboard-server-card__copy small {
   display: block;
-  max-width: 190px;
+  max-width: 210px;
   margin-top: 3px;
   overflow: hidden;
   color: var(--app-text-muted, #8f806d);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.dashboard-server-ip-sub {
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
 }
 
 .dashboard-monitor-pill,
@@ -1368,12 +1491,37 @@ onUnmounted(() => {
   gap: 14px;
 }
 
+.dashboard-detail-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .dashboard-detail-heading h2 {
   overflow: hidden;
   font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
   font-size: clamp(18px, 2vw, 23px);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.dashboard-detail-heading h2.is-alias {
+  font-family: inherit;
+  font-weight: 800;
+}
+
+.dashboard-detail-ip-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border: 1px solid var(--app-border, #ddd2b9);
+  border-radius: 999px;
+  background: var(--app-panel, #fffdf6);
+  color: var(--app-text-muted, #8f806d);
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .dashboard-detail-status {

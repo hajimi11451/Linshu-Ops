@@ -23,7 +23,7 @@
     <section class="section-card filter-card">
       <div class="filter-grid">
         <el-select v-model="filters.serverIp" clearable filterable :loading="configLoading" placeholder="全部服务器" no-data-text="暂无可选服务器">
-          <el-option v-for="serverIp in serverIpOptions" :key="serverIp" :label="serverIp" :value="serverIp" />
+          <el-option v-for="srv in serverIpOptions" :key="srv.serverIp" :label="srv.label" :value="srv.serverIp" />
         </el-select>
         <el-select v-model="filters.riskLevel" clearable placeholder="全部风险等级">
           <el-option label="高风险" value="高" /><el-option label="中风险" value="中" /><el-option label="低风险" value="低" /><el-option label="无风险" value="无" />
@@ -65,8 +65,13 @@
               <div class="time-cell"><span class="time-dot"></span>{{ formatDate(row.createdAt) }}</div>
             </template>
           </el-table-column>
-          <el-table-column prop="serverIp" label="服务器 IP" min-width="155">
-            <template #default="{ row }"><span class="mono-text">{{ row.serverIp || '-' }}</span></template>
+          <el-table-column prop="serverIp" label="服务器" min-width="180">
+            <template #default="{ row }">
+              <div>
+                <div v-if="row.serverAlias" class="font-semibold">{{ row.serverAlias }}</div>
+                <span class="mono-text">{{ row.serverIp || '-' }}</span>
+              </div>
+            </template>
           </el-table-column>
           <el-table-column prop="component" label="组件" min-width="120" />
           <el-table-column prop="riskLevel" label="风险等级" min-width="120">
@@ -124,6 +129,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { selectAllInfo, deleteAllInfo, deleteInfoByServerIp } from '../api/info'
 import { listConfigs } from '../api/diagnosis'
+import { formatServerLabel } from '../utils/serverAlias'
 
 const router = useRouter()
 const infoList = ref([])
@@ -146,16 +152,27 @@ const sortedList = computed(() => {
 })
 
 const serverIpOptions = computed(() => {
-  const uniqueServerIps = new Set()
+  const uniqueMap = new Map()
 
   componentConfigs.value.forEach(item => {
     const serverIp = String(item?.serverIp || '').trim()
-    if (serverIp) {
-      uniqueServerIps.add(serverIp)
+    if (serverIp && !uniqueMap.has(serverIp)) {
+      uniqueMap.set(serverIp, String(item?.serverAlias || '').trim())
+    }
+  })
+  infoList.value.forEach(item => {
+    const serverIp = String(item?.serverIp || '').trim()
+    if (serverIp && !uniqueMap.has(serverIp)) {
+      uniqueMap.set(serverIp, String(item?.serverAlias || '').trim())
     }
   })
 
-  return Array.from(uniqueServerIps).sort((a, b) => a.localeCompare(b))
+  return Array.from(uniqueMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([serverIp, alias]) => ({
+      serverIp,
+      label: formatServerLabel(serverIp, alias),
+    }))
 })
 
 const filteredList = computed(() => {
@@ -166,7 +183,7 @@ const filteredList = computed(() => {
   return sortedList.value.filter(item => {
     const matchesServer = !selectedServerIp || String(item?.serverIp || '').trim() === selectedServerIp
     const matchesRisk = !selectedRiskLevel || formatRiskLevel(item?.riskLevel) === selectedRiskLevel
-    const haystack = [item?.serverIp, item?.component, item?.errorSummary, item?.analysisResult, formatSuggestedActions(item?.suggestedActions)].join(' ').toLowerCase()
+    const haystack = [item?.serverAlias, item?.serverIp, item?.component, item?.errorSummary, item?.analysisResult, formatSuggestedActions(item?.suggestedActions)].join(' ').toLowerCase()
     const matchesKeyword = !keyword || haystack.includes(keyword)
     return matchesServer && matchesRisk && matchesKeyword
   })

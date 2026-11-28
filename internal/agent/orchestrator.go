@@ -2,15 +2,20 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hajimi11451/Linshu-Ops/internal/diagnosis"
 	"github.com/hajimi11451/Linshu-Ops/internal/llm"
 	"github.com/hajimi11451/Linshu-Ops/internal/monitor"
 	"github.com/hajimi11451/Linshu-Ops/internal/sshclient"
+	"github.com/hajimi11451/Linshu-Ops/internal/store"
+	"github.com/hajimi11451/Linshu-Ops/internal/workspace"
 )
 
 // EventSink pushes real-time agent lifecycle events to WebSocket clients.
@@ -18,12 +23,19 @@ type EventSink func(payload map[string]any)
 
 // RunRequest configures one AgentLoop execution against a remote server.
 type RunRequest struct {
-	Query       string
-	Target      sshclient.Target
-	MaxRounds   int
-	AllowRisk   bool // true when resuming after explicit user risk confirmation
-	RiskCommand string
-	Messages    []llm.Message // optional continuation history
+	Query        string
+	Target       sshclient.Target
+	MaxRounds    int
+	ApprovalMode string // "manual" | "auto"
+	AllowRisk    bool   // true when resuming after explicit user approval
+	RiskCommand  string
+	RiskSudo     bool
+	Messages     []llm.Message // optional continuation history
+	SessionDBID  int64
+	UserID       int64
+	WorkspaceDir string
+	WorkspaceMgr *workspace.Manager
+	Store        *store.Store
 }
 
 // RunResult captures the terminal or paused state of an AgentLoop execution.
@@ -31,6 +43,7 @@ type RunResult struct {
 	Reply           string
 	Executed        bool
 	NeedRiskConfirm bool
+	ApprovalID      string
 	RiskCommand     string
 	RiskLevel       string
 	RiskReason      string
@@ -59,13 +72,13 @@ func NewOrchestrator(llmClient *llm.Client, mon *monitor.Service, diag *diagnosi
 	}
 }
 
-func agentTools() []map[string]any {
-	return []map[string]any{
+func agentTools(withNotes bool) []map[string]any {
+	tools := []map[string]any{
 		{
 			"type": "function",
 			"function": map[string]any{
 				"name":        "execute_command",
-				"description": "在目标 Linux 服务器上通过 SSH 执行一条命令。优先使用只读排查命令（如 ps、ss、df、free、uptime、systemctl status、docker ps、tail）。",
+				"description": "在目标 Linux 服务器上通过 SSH 执行一条命令。只读排查命令自动执行；写操作与高危命令根据用户「人工判断/全部放行」策略决定是否需要审批。",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -76,6 +89,10 @@ func agentTools() []map[string]any {
 						"use_sudo": map[string]any{
 							"type":        "boolean",
 							"description": "是否需要 sudo 提权执行，默认 false",
+						},
+						"reason": map[string]any{
+							"type":        "string",
+							"description": "简短说明执行目的",
 						},
 					},
 					"required": []string{"command"},
@@ -128,6 +145,49 @@ func agentTools() []map[string]any {
 			},
 		},
 	}
+
+	if withNotes {
+		tools = append(tools,
+			map[string]any{
+				"type": "function",
+				"function": map[string]any{
+					"name":        "list_notes",
+					"description": "列出当前服务器专属隔离目录 notes/ 下的排障笔记文件列表。",
+					"parameters":  map[string]any{"type": "object", "properties": map[string]any{}},
+				},
+			},
+			map[string]any{
+				"type": "function",
+				"function": map[string]any{
+					"name":        "read_note",
+					"description": "读取当前服务器专属 notes/ 目录中的排障笔记。",
+					"parameters": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"filename": map[string]any{"type": "string", "description": "笔记文件名"},
+						},
+						"required": []string{"filename"},
+					},
+				},
+			},
+			map[string]any{
+				"type": "function",
+				"function": map[string]any{
+					"name":        "save_note",
+					"description": "保存或更新当前服务器专属 notes/ 目录下的排障笔记（仅限本服务器隔离目录）。",
+					"parameters": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"filename": map[string]any{"type": "string", "description": "笔记文件名"},
+							"content":  map[string]any{"type": "string", "description": "Markdown 格式笔记内容"},
+						},
+						"required": []string{"filename", "content"},
+					},
+				},
+			},
+		)
+	}
+	return tools
 }
 
 // Run executes the lightweight ReAct tool-calling loop with real-time progress events.
@@ -142,15 +202,18 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest, emit EventSink) 
 	if maxRounds > 30 {
 		maxRounds = 30
 	}
+	approvalMode := store.NormalizeApprovalMode(req.ApprovalMode)
+	withNotes := req.WorkspaceMgr != nil && req.WorkspaceDir != ""
 
 	messages := req.Messages
 	if len(messages) == 0 {
-		sysPrompt := fmt.Sprintf(`你是灵枢智能运维 Agent（Linshu-Ops v2），正在协助用户运维远程 Linux 服务器：%s（SSH 用户：%s）。
+		sysPrompt := fmt.Sprintf(`你是灵枢智能运维 Agent（Linshu-Ops v2），当前处于独立隔离工作区，专门协助运维 Linux 服务器：%s（SSH 用户：%s）。
 工作原则：
 1. 始终先使用只读工具采集事实（指标、进程、端口、容器、日志），不要凭空猜测。
 2. 工具调用尽量精简合并，避免无意义的重复命令。
-3. 如果需要查看 Docker 项目日志，用 read_log 传 docker:<容器名>；查看 systemd 服务日志传 systemd:<服务名>。
-4. 查清结论后，立即用结构化中文 Markdown 总结：现状结论、关键证据、根因判断与下一步建议。`,
+3. 查看 Docker 项目日志用 read_log 传 docker:<容器名>；查看 systemd 服务日志传 systemd:<服务名>。
+4. 如沉淀了本机配置路径或故障根因，可用 save_note 记录到本服务器专属 notes/ 目录。
+5. 查清结论后，立即用结构化中文 Markdown 总结：现状结论、关键证据、根因判断与下一步建议。`,
 			req.Target.Host, req.Target.Username)
 
 		messages = []llm.Message{
@@ -159,14 +222,20 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest, emit EventSink) 
 		}
 	}
 
-	// If resuming after user confirmed a high-risk command, execute that command first.
+	// If resuming after user confirmed an approved command, execute it first.
 	if req.AllowRisk && strings.TrimSpace(req.RiskCommand) != "" {
 		emit(map[string]any{
 			"type":    "ops_progress",
 			"stage":   "cmd_exec_start",
-			"message": "用户已确认高风险命令，正在执行：" + req.RiskCommand,
+			"message": "用户已确认审批，正在执行：" + req.RiskCommand,
 		})
-		res, err := sshclient.Exec(ctx, req.Target, req.RiskCommand)
+		var res sshclient.Result
+		var err error
+		if req.RiskSudo {
+			res, err = sshclient.ExecSudo(ctx, req.Target, req.RiskCommand)
+		} else {
+			res, err = sshclient.Exec(ctx, req.Target, req.RiskCommand)
+		}
 		out := res.Output
 		if err != nil {
 			out = "执行错误: " + err.Error()
@@ -177,7 +246,7 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest, emit EventSink) 
 		emit(map[string]any{
 			"type":    "ops_progress",
 			"stage":   "cmd_exec_done",
-			"message": fmt.Sprintf("高风险命令执行完成 (exitCode=%d)", res.ExitCode),
+			"message": fmt.Sprintf("审批命令执行完成 (exitCode=%d)", res.ExitCode),
 		})
 		messages = append(messages, llm.Message{
 			Role:    "user",
@@ -186,7 +255,7 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest, emit EventSink) 
 	}
 
 	emit(map[string]any{"type": "status", "status": "RUNNING"})
-	tools := agentTools()
+	tools := agentTools(withNotes)
 	executedAny := req.AllowRisk
 
 	for round := 1; round <= maxRounds; round++ {
@@ -221,7 +290,6 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest, emit EventSink) 
 
 		messages = append(messages, msg)
 
-		// No tool calls -> final answer!
 		if len(msg.ToolCalls) == 0 {
 			reply := strings.TrimSpace(msg.Content)
 			if reply == "" {
@@ -237,7 +305,6 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest, emit EventSink) 
 			return res
 		}
 
-		// Execute requested tool calls sequentially
 		for _, tc := range msg.ToolCalls {
 			if ctx.Err() != nil {
 				return RunResult{Reply: "任务已强制中断。", Executed: executedAny, Stopped: true, Messages: messages}
@@ -252,17 +319,43 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest, emit EventSink) 
 			case "execute_command":
 				cmdStr := strings.TrimSpace(fmt.Sprint(args["command"]))
 				useSudo, _ := args["use_sudo"].(bool)
+				reason := ""
+				if v, ok := args["reason"]; ok && v != nil {
+					reason = strings.TrimSpace(fmt.Sprint(v))
+				}
 				risk := AssessCommand(cmdStr)
-				if risk.IsHighRisk {
+				needsApproval := risk.IsHighRisk || (risk.RiskLevel == "中" && approvalMode != store.ApprovalAuto)
+				if needsApproval {
+					apprReason := risk.Reason
+					if reason != "" {
+						apprReason = fmt.Sprintf("%s（%s）", apprReason, reason)
+					}
+					apprID := ""
+					if req.Store != nil {
+						apprID = "apr_" + randHex(8)
+						_ = req.Store.CreateApproval(&store.Approval{
+							ID:        apprID,
+							SessionID: req.SessionDBID,
+							UserID:    req.UserID,
+							ServerIP:  req.Target.Host,
+							Command:   cmdStr,
+							UseSudo:   useSudo,
+							RiskLevel: risk.RiskLevel,
+							Reason:    apprReason,
+							Status:    store.ApprovalStatusPending,
+							ExpiresAt: time.Now().Add(15 * time.Minute),
+						})
+					}
 					emit(map[string]any{"type": "status", "status": "PAUSED"})
 					return RunResult{
-						Reply:           fmt.Sprintf("检测到高风险命令（%s）：`%s`，需要你的二次确认后才可执行。", risk.Reason, cmdStr),
+						Reply:           fmt.Sprintf("需要人工确认（风险等级：%s，%s）：`%s`", risk.RiskLevel, apprReason, cmdStr),
 						Executed:        executedAny,
 						NeedRiskConfirm: true,
+						ApprovalID:      apprID,
 						RiskCommand:     cmdStr,
 						RiskLevel:       risk.RiskLevel,
-						RiskReason:      risk.Reason,
-						Messages:        messages[:len(messages)-1], // remove unfulfilled tool call msg
+						RiskReason:      apprReason,
+						Messages:        messages[:len(messages)-1],
 					}
 				}
 
@@ -348,6 +441,53 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest, emit EventSink) 
 					Content:    toolOut,
 				})
 
+			case "list_notes":
+				var toolOut string
+				if withNotes {
+					notes, err := req.WorkspaceMgr.ListNotes(req.WorkspaceDir)
+					if err != nil {
+						toolOut = "读取失败: " + err.Error()
+					} else {
+						b, _ := json.Marshal(notes)
+						toolOut = string(b)
+					}
+				} else {
+					toolOut = "[]"
+				}
+				messages = append(messages, llm.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: toolOut})
+
+			case "read_note":
+				fn := strings.TrimSpace(fmt.Sprint(args["filename"]))
+				var toolOut string
+				if withNotes {
+					note, err := req.WorkspaceMgr.ReadNote(req.WorkspaceDir, fn)
+					if err != nil {
+						toolOut = "读取笔记失败: " + err.Error()
+					} else {
+						toolOut = clipText(note.Content, 8000)
+					}
+				} else {
+					toolOut = "工作区未初始化"
+				}
+				messages = append(messages, llm.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: toolOut})
+
+			case "save_note":
+				fn := strings.TrimSpace(fmt.Sprint(args["filename"]))
+				content := fmt.Sprint(args["content"])
+				var toolOut string
+				if withNotes {
+					note, err := req.WorkspaceMgr.SaveNote(req.WorkspaceDir, fn, content)
+					if err != nil {
+						toolOut = "保存笔记失败: " + err.Error()
+					} else {
+						toolOut = fmt.Sprintf("已保存到本服务器专属笔记：notes/%s", note.Name)
+						emit(map[string]any{"type": "ops_progress", "stage": "cmd_exec_done", "message": toolOut})
+					}
+				} else {
+					toolOut = "工作区未初始化"
+				}
+				messages = append(messages, llm.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: toolOut})
+
 			default:
 				messages = append(messages, llm.Message{
 					Role:       "tool",
@@ -389,4 +529,10 @@ func clipText(s string, maxRunes int) string {
 		return s
 	}
 	return string(r[len(r)-maxRunes:]) + "\n...(已截断，仅保留末尾部分)"
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }

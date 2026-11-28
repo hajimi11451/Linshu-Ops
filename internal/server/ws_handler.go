@@ -14,6 +14,7 @@ import (
 	"github.com/hajimi11451/Linshu-Ops/internal/agent"
 	"github.com/hajimi11451/Linshu-Ops/internal/llm"
 	"github.com/hajimi11451/Linshu-Ops/internal/monitor"
+	"github.com/hajimi11451/Linshu-Ops/internal/opencode"
 	"github.com/hajimi11451/Linshu-Ops/internal/sshclient"
 	"github.com/hajimi11451/Linshu-Ops/internal/store"
 )
@@ -32,8 +33,10 @@ type wsSession struct {
 	cancelTask  context.CancelFunc
 	lastTarget  sshclient.Target
 	lastQuery   string
+	lastSession *store.ServerSession
 	lastMsgs    []llm.Message
 	pendingRisk string
+	pendingAppr string
 }
 
 func (ws *wsSession) sendJSON(v any) {
@@ -75,9 +78,13 @@ func (s *Server) handleOpsWebSocket(w http.ResponseWriter, r *http.Request) {
 	sess := &wsSession{conn: conn, user: au}
 	defer sess.stopRunning()
 
+	ocHint := "原生轻量引擎"
+	if s.opencode != nil && s.opencode.Manager().Available() {
+		ocHint = "原生轻量 / 按需 OpenCode 双引擎"
+	}
 	sess.sendJSON(map[string]any{
 		"type":    "welcome",
-		"message": fmt.Sprintf("欢迎使用灵枢智能运维助手 v2（当前模型：%s）。选择已保存服务器即可开始实时排查与日志分析。", s.llm.ModelName()),
+		"message": fmt.Sprintf("欢迎使用灵枢智能运维助手 v2.1（%s · 模型：%s）。每台服务器均拥有独立工作目录、会话历史与专属 notes/ 笔记。", ocHint, s.llm.ModelName()),
 	})
 
 	for {
@@ -122,6 +129,82 @@ func (s *Server) handleOpsWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// resolveIsolatedSession strictly enforces (userID, serverIP) session & workspace isolation.
+func (s *Server) resolveIsolatedSession(userID int64, serverIP string, reqSessionID int64, runtimeMode, approvalMode, query string) (*store.ServerSession, error) {
+	normIP := sshclient.NormalizeServerIP(serverIP)
+	wsDir, err := s.workspace.EnsureWorkspace(userID, normIP, s.monitor.GetRealtime(normIP))
+	if err != nil {
+		return nil, err
+	}
+
+	if reqSessionID > 0 {
+		existing, err := s.store.GetServerSession(reqSessionID, userID)
+		if err == nil && sshclient.NormalizeServerIP(existing.ServerIP) == normIP {
+			rt := existing.RuntimeMode
+			if runtimeMode != "" {
+				rt = store.NormalizeRuntimeMode(runtimeMode)
+			}
+			ap := existing.ApprovalMode
+			if approvalMode != "" {
+				ap = store.NormalizeApprovalMode(approvalMode)
+			}
+			if rt != existing.RuntimeMode || ap != existing.ApprovalMode {
+				_ = s.store.UpdateServerSessionSettings(existing.ID, userID, rt, ap, "")
+				existing.RuntimeMode = rt
+				existing.ApprovalMode = ap
+			}
+			existing.WorkspaceDir = wsDir
+			return existing, nil
+		}
+	}
+
+	// Reuse latest session strictly for THIS (userID, serverIP), or create a dedicated new one
+	if list, err := s.store.ListServerSessions(userID, normIP); err == nil && len(list) > 0 {
+		latest := list[0]
+		rt := latest.RuntimeMode
+		if runtimeMode != "" {
+			rt = store.NormalizeRuntimeMode(runtimeMode)
+		}
+		ap := latest.ApprovalMode
+		if approvalMode != "" {
+			ap = store.NormalizeApprovalMode(approvalMode)
+		}
+		if rt != latest.RuntimeMode || ap != latest.ApprovalMode {
+			_ = s.store.UpdateServerSessionSettings(latest.ID, userID, rt, ap, "")
+			latest.RuntimeMode = rt
+			latest.ApprovalMode = ap
+		}
+		latest.WorkspaceDir = wsDir
+		return latest, nil
+	}
+
+	if runtimeMode == "" {
+		runtimeMode = s.cfg.OpenCodeDefaultMode
+	}
+	if approvalMode == "" {
+		approvalMode = s.cfg.DefaultApprovalMode
+	}
+	title := strings.TrimSpace(query)
+	if r := []rune(title); len(r) > 20 {
+		title = string(r[:20]) + "…"
+	}
+	if title == "" {
+		title = "运维会话 " + time.Now().Format("01-02 15:04")
+	}
+	created := &store.ServerSession{
+		UserID:       userID,
+		ServerIP:     normIP,
+		Title:        title,
+		WorkspaceDir: wsDir,
+		RuntimeMode:  store.NormalizeRuntimeMode(runtimeMode),
+		ApprovalMode: store.NormalizeApprovalMode(approvalMode),
+	}
+	if err := s.store.CreateServerSession(created); err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
 func (s *Server) handleWSOpsChat(sess *wsSession, req map[string]any) {
 	sess.stopRunning()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -142,6 +225,9 @@ func (s *Server) handleWSOpsChat(sess *wsSession, req map[string]any) {
 	if maxRounds <= 0 {
 		maxRounds = 12
 	}
+	reqSessionID := parseAnyInt64(req["sessionId"])
+	runtimeMode := strField(req, "runtimeMode")
+	approvalMode := strField(req, "approvalMode")
 
 	serverIP := strField(req, "serverIp")
 	username := strField(req, "username")
@@ -154,8 +240,9 @@ func (s *Server) handleWSOpsChat(sess *wsSession, req map[string]any) {
 		prevMsgs := sess.lastMsgs
 		prevTarget := sess.lastTarget
 		prevQuery := sess.lastQuery
+		prevSrvSess := sess.lastSession
 		sess.stateMu.Unlock()
-		if len(prevMsgs) == 0 {
+		if len(prevMsgs) == 0 && prevSrvSess == nil {
 			sess.sendJSON(map[string]any{
 				"type":  "ops_chat_result",
 				"reply": "当前会话没有可继续的暂停任务，请重新发送需求。",
@@ -165,13 +252,41 @@ func (s *Server) handleWSOpsChat(sess *wsSession, req map[string]any) {
 		if target.Host == "" {
 			target = prevTarget
 		}
-		res := s.agent.Run(ctx, agent.RunRequest{
-			Query:     prevQuery,
-			Target:    target,
-			MaxRounds: maxRounds,
-			Messages:  prevMsgs,
-		}, sess.emitEvent)
-		s.finalizeAgentResult(sess, prevQuery, target, res)
+		lock := s.serverLock(fmt.Sprintf("%d:%s", sess.user.UserID, target.Host))
+		lock.Lock()
+		defer lock.Unlock()
+
+		var res agent.RunResult
+		if prevSrvSess != nil && prevSrvSess.RuntimeMode == store.RuntimeOpenCode && s.opencode != nil {
+			res = s.opencode.Run(ctx, opencode.RunInput{
+				Session:      prevSrvSess,
+				Query:        "请继续完成刚才暂停的排查任务。",
+				Target:       target,
+				ApprovalMode: prevSrvSess.ApprovalMode,
+			}, sess.emitEvent)
+		} else {
+			ap := store.ApprovalManual
+			wsDir := ""
+			var dbID int64
+			if prevSrvSess != nil {
+				ap = prevSrvSess.ApprovalMode
+				wsDir = prevSrvSess.WorkspaceDir
+				dbID = prevSrvSess.ID
+			}
+			res = s.agent.Run(ctx, agent.RunRequest{
+				Query:        prevQuery,
+				Target:       target,
+				MaxRounds:    maxRounds,
+				ApprovalMode: ap,
+				Messages:     prevMsgs,
+				SessionDBID:  dbID,
+				UserID:       sess.user.UserID,
+				WorkspaceDir: wsDir,
+				WorkspaceMgr: s.workspace,
+				Store:        s.store,
+			}, sess.emitEvent)
+		}
+		s.finalizeAgentResult(sess, prevSrvSess, prevQuery, target, res)
 		return
 	}
 
@@ -181,7 +296,24 @@ func (s *Server) handleWSOpsChat(sess *wsSession, req map[string]any) {
 	}
 
 	canExec := executeReq && target.Host != "" && target.Username != "" && (target.Password != "" || target.PrivateKey != "")
-	if canExec {
+
+	var srvSess *store.ServerSession
+	if target.Host != "" {
+		var err error
+		srvSess, err = s.resolveIsolatedSession(sess.user.UserID, target.Host, reqSessionID, runtimeMode, approvalMode, query)
+		if err != nil {
+			sess.sendJSON(map[string]any{"type": "ops_chat_result", "reply": "初始化服务器隔离工作区失败：" + err.Error()})
+			return
+		}
+		_ = s.store.AppendSessionMessage(&store.SessionMessage{
+			SessionID: srvSess.ID,
+			Role:      "user",
+			MsgType:   "text",
+			Content:   query,
+		})
+	}
+
+	if canExec && (srvSess == nil || srvSess.RuntimeMode == store.RuntimeNative) {
 		sess.sendJSON(map[string]any{"type": "ops_progress", "stage": "intent_detecting", "message": "正在识别请求意图..."})
 		intent := s.llm.ClassifyIntent(ctx, query)
 		sess.sendJSON(map[string]any{"type": "ops_progress", "stage": "intent_result", "message": "意图识别：" + intent})
@@ -195,22 +327,73 @@ func (s *Server) handleWSOpsChat(sess *wsSession, req map[string]any) {
 		if err != nil {
 			answer = "AI 回复失败：" + err.Error()
 		}
-		sess.sendJSON(map[string]any{
+		if srvSess != nil {
+			_ = s.store.AppendSessionMessage(&store.SessionMessage{
+				SessionID: srvSess.ID,
+				Role:      "assistant",
+				MsgType:   "text",
+				Content:   answer,
+			})
+		}
+		resp := map[string]any{
 			"type":     "ops_chat_result",
 			"chatOnly": true,
 			"executed": false,
 			"query":    query,
 			"reply":    answer,
-		})
+		}
+		if srvSess != nil {
+			resp["sessionId"] = srvSess.ID
+			resp["runtimeMode"] = srvSess.RuntimeMode
+			resp["approvalMode"] = srvSess.ApprovalMode
+			resp["workspaceDir"] = srvSess.WorkspaceDir
+		}
+		sess.sendJSON(resp)
 		return
 	}
 
-	res := s.agent.Run(ctx, agent.RunRequest{
-		Query:     query,
-		Target:    target,
-		MaxRounds: maxRounds,
-	}, sess.emitEvent)
-	s.finalizeAgentResult(sess, query, target, res)
+	// Acquire per-server single-writer execution lock to prevent concurrent races on the same server
+	lock := s.serverLock(fmt.Sprintf("%d:%s", sess.user.UserID, target.Host))
+	if !lock.TryLock() {
+		sess.sendJSON(map[string]any{
+			"type":  "ops_chat_result",
+			"reply": fmt.Sprintf("服务器 %s 当前已有正在执行的任务，请等待完成或先停止后再发起新任务。", target.Host),
+		})
+		return
+	}
+	defer lock.Unlock()
+
+	var res agent.RunResult
+	if srvSess != nil && srvSess.RuntimeMode == store.RuntimeOpenCode && s.opencode != nil {
+		res = s.opencode.Run(ctx, opencode.RunInput{
+			Session:      srvSess,
+			Query:        query,
+			Target:       target,
+			ApprovalMode: srvSess.ApprovalMode,
+		}, sess.emitEvent)
+	} else {
+		ap := store.NormalizeApprovalMode(approvalMode)
+		wsDir := ""
+		var dbID int64
+		if srvSess != nil {
+			ap = srvSess.ApprovalMode
+			wsDir = srvSess.WorkspaceDir
+			dbID = srvSess.ID
+		}
+		res = s.agent.Run(ctx, agent.RunRequest{
+			Query:        query,
+			Target:       target,
+			MaxRounds:    maxRounds,
+			ApprovalMode: ap,
+			SessionDBID:  dbID,
+			UserID:       sess.user.UserID,
+			WorkspaceDir: wsDir,
+			WorkspaceMgr: s.workspace,
+			Store:        s.store,
+		}, sess.emitEvent)
+	}
+
+	s.finalizeAgentResult(sess, srvSess, query, target, res)
 }
 
 func (s *Server) handleWSRiskExecute(sess *wsSession, req map[string]any) {
@@ -221,8 +404,11 @@ func (s *Server) handleWSRiskExecute(sess *wsSession, req map[string]any) {
 	prevMsgs := sess.lastMsgs
 	prevTarget := sess.lastTarget
 	prevQuery := sess.lastQuery
+	prevSrvSess := sess.lastSession
 	pendingCmd := sess.pendingRisk
+	pendingApprID := sess.pendingAppr
 	sess.pendingRisk = ""
+	sess.pendingAppr = ""
 	sess.stateMu.Unlock()
 	defer func() {
 		cancel()
@@ -231,42 +417,111 @@ func (s *Server) handleWSRiskExecute(sess *wsSession, req map[string]any) {
 		sess.stateMu.Unlock()
 	}()
 
-	cmdStr := strings.TrimSpace(strField(req, "command"))
-	if cmdStr == "" {
-		cmdStr = pendingCmd
+	apprID := strings.TrimSpace(strField(req, "approvalId"))
+	if apprID == "" {
+		apprID = pendingApprID
 	}
+
+	var cmdStr string
+	var useSudo bool
+	if apprID != "" {
+		appr, err := s.store.ConsumeApproval(apprID, sess.user.UserID, prevTarget.Host)
+		if err != nil {
+			sess.sendJSON(map[string]any{
+				"type":  "ops_chat_result",
+				"reply": "一次性审批校验失败：" + err.Error(),
+			})
+			return
+		}
+		cmdStr = appr.Command
+		useSudo = appr.UseSudo
+	} else {
+		cmdStr = strings.TrimSpace(strField(req, "command"))
+		if cmdStr == "" {
+			cmdStr = pendingCmd
+		}
+	}
+
 	if cmdStr == "" || prevTarget.Host == "" {
 		sess.sendJSON(map[string]any{
 			"type":  "ops_chat_result",
-			"reply": "未找到待确认的高风险命令上下文，请重新发起任务。",
+			"reply": "未找到待确认的审批命令上下文，请重新发起任务。",
 		})
 		return
 	}
 
-	res := s.agent.Run(ctx, agent.RunRequest{
-		Query:       prevQuery,
-		Target:      prevTarget,
-		MaxRounds:   10,
-		AllowRisk:   true,
-		RiskCommand: cmdStr,
-		Messages:    prevMsgs,
-	}, sess.emitEvent)
-	s.finalizeAgentResult(sess, prevQuery, prevTarget, res)
+	lock := s.serverLock(fmt.Sprintf("%d:%s", sess.user.UserID, prevTarget.Host))
+	lock.Lock()
+	defer lock.Unlock()
+
+	var res agent.RunResult
+	if prevSrvSess != nil && prevSrvSess.RuntimeMode == store.RuntimeOpenCode && s.opencode != nil {
+		res = s.opencode.Run(ctx, opencode.RunInput{
+			Session:         prevSrvSess,
+			Query:           prevQuery,
+			Target:          prevTarget,
+			ApprovalMode:    prevSrvSess.ApprovalMode,
+			ApprovedCommand: cmdStr,
+			ApprovedSudo:    useSudo,
+		}, sess.emitEvent)
+	} else {
+		ap := store.ApprovalManual
+		wsDir := ""
+		var dbID int64
+		if prevSrvSess != nil {
+			ap = prevSrvSess.ApprovalMode
+			wsDir = prevSrvSess.WorkspaceDir
+			dbID = prevSrvSess.ID
+		}
+		res = s.agent.Run(ctx, agent.RunRequest{
+			Query:        prevQuery,
+			Target:       prevTarget,
+			MaxRounds:    10,
+			ApprovalMode: ap,
+			AllowRisk:    true,
+			RiskCommand:  cmdStr,
+			RiskSudo:     useSudo,
+			Messages:     prevMsgs,
+			SessionDBID:  dbID,
+			UserID:       sess.user.UserID,
+			WorkspaceDir: wsDir,
+			WorkspaceMgr: s.workspace,
+			Store:        s.store,
+		}, sess.emitEvent)
+	}
+
+	s.finalizeAgentResult(sess, prevSrvSess, prevQuery, prevTarget, res)
 }
 
-func (s *Server) finalizeAgentResult(sess *wsSession, query string, target sshclient.Target, res agent.RunResult) {
+func (s *Server) finalizeAgentResult(sess *wsSession, srvSess *store.ServerSession, query string, target sshclient.Target, res agent.RunResult) {
 	sess.stateMu.Lock()
 	sess.lastQuery = query
 	sess.lastTarget = target
+	sess.lastSession = srvSess
 	sess.lastMsgs = res.Messages
 	if res.NeedRiskConfirm {
 		sess.pendingRisk = res.RiskCommand
+		sess.pendingAppr = res.ApprovalID
 	} else {
 		sess.pendingRisk = ""
+		sess.pendingAppr = ""
 	}
 	sess.stateMu.Unlock()
 
-	sess.sendJSON(map[string]any{
+	if srvSess != nil && strings.TrimSpace(res.Reply) != "" {
+		msgType := "text"
+		if res.NeedRiskConfirm {
+			msgType = "risk_confirm"
+		}
+		_ = s.store.AppendSessionMessage(&store.SessionMessage{
+			SessionID: srvSess.ID,
+			Role:      "assistant",
+			MsgType:   msgType,
+			Content:   res.Reply,
+		})
+	}
+
+	payload := map[string]any{
 		"type":            "ops_chat_result",
 		"query":           query,
 		"reply":           res.Reply,
@@ -274,6 +529,7 @@ func (s *Server) finalizeAgentResult(sess *wsSession, query string, target sshcl
 		"stopped":         res.Stopped,
 		"timeout":         res.Timeout,
 		"needRiskConfirm": res.NeedRiskConfirm,
+		"approvalId":      res.ApprovalID,
 		"riskCommand":     res.RiskCommand,
 		"riskLevel":       res.RiskLevel,
 		"chartSuggest":    res.ChartSuggest,
@@ -281,7 +537,14 @@ func (s *Server) finalizeAgentResult(sess *wsSession, query string, target sshcl
 		"chartTemplate":   res.ChartTemplate,
 		"chartTitle":      res.ChartTitle,
 		"chartTimeRange":  res.ChartTimeRange,
-	})
+	}
+	if srvSess != nil {
+		payload["sessionId"] = srvSess.ID
+		payload["runtimeMode"] = srvSess.RuntimeMode
+		payload["approvalMode"] = srvSess.ApprovalMode
+		payload["workspaceDir"] = srvSess.WorkspaceDir
+	}
+	sess.sendJSON(payload)
 }
 
 func (s *Server) handleWSChartData(sess *wsSession, req map[string]any) {

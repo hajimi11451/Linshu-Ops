@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hajimi11451/Linshu-Ops/internal/agent"
@@ -17,7 +18,9 @@ import (
 	"github.com/hajimi11451/Linshu-Ops/internal/llm"
 	"github.com/hajimi11451/Linshu-Ops/internal/monitor"
 	"github.com/hajimi11451/Linshu-Ops/internal/notify"
+	"github.com/hajimi11451/Linshu-Ops/internal/opencode"
 	"github.com/hajimi11451/Linshu-Ops/internal/store"
+	"github.com/hajimi11451/Linshu-Ops/internal/workspace"
 )
 
 type ctxKey string
@@ -29,19 +32,22 @@ type AuthUser struct {
 	Username string
 }
 
-// Server ties all HTTP routes, WebSocket handler, JWT auth middleware, and embedded SPA together.
+// Server ties all HTTP routes, WebSocket handler, internal MCP gateway, JWT auth middleware, and embedded SPA together.
 type Server struct {
-	cfg       *config.Config
-	version   string
-	store     *store.Store
-	jwt       *crypto.JWTManager
-	llm       *llm.Client
-	monitor   *monitor.Service
-	diagnosis *diagnosis.Service
-	agent     *agent.Orchestrator
-	notifier  *notify.Notifier
-	staticFS  fs.FS
-	mux       *http.ServeMux
+	cfg         *config.Config
+	version     string
+	store       *store.Store
+	jwt         *crypto.JWTManager
+	llm         *llm.Client
+	monitor     *monitor.Service
+	diagnosis   *diagnosis.Service
+	agent       *agent.Orchestrator
+	notifier    *notify.Notifier
+	workspace   *workspace.Manager
+	opencode    *opencode.Runtime
+	staticFS    fs.FS
+	mux         *http.ServeMux
+	serverLocks sync.Map // "userId:serverIp" -> *sync.Mutex (per-server single-writer execution lock)
 }
 
 func New(
@@ -54,6 +60,8 @@ func New(
 	diag *diagnosis.Service,
 	orch *agent.Orchestrator,
 	noti *notify.Notifier,
+	wsMgr *workspace.Manager,
+	ocRuntime *opencode.Runtime,
 	staticFS fs.FS,
 ) *Server {
 	s := &Server{
@@ -66,6 +74,8 @@ func New(
 		diagnosis: diag,
 		agent:     orch,
 		notifier:  noti,
+		workspace: wsMgr,
+		opencode:  ocRuntime,
 		staticFS:  staticFS,
 		mux:       http.NewServeMux(),
 	}
@@ -73,11 +83,21 @@ func New(
 	return s
 }
 
+func (s *Server) serverLock(key string) *sync.Mutex {
+	v, _ := s.serverLocks.LoadOrStore(key, &sync.Mutex{})
+	return v.(*sync.Mutex)
+}
+
 func (s *Server) Handler() http.Handler {
 	return s.corsAndLogMiddleware(s.mux)
 }
 
 func (s *Server) registerRoutes() {
+	// Internal localhost-only MCP gateway (protected by per-boot Bearer token + loopback check)
+	if s.opencode != nil && s.opencode.Gateway() != nil {
+		s.mux.Handle("/internal/mcp", s.opencode.Gateway())
+	}
+
 	// Public endpoints
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("POST /user/register", s.handleRegister)
@@ -88,6 +108,17 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("GET /user/current", s.requireAuth(http.HandlerFunc(s.handleCurrentUser)))
 
 	s.mux.Handle("GET /api/system/dashboard", s.requireAuth(http.HandlerFunc(s.handleDashboard)))
+
+	// Isolated per-server ops sessions, OpenCode status & notes
+	s.mux.Handle("GET /api/ops/status", s.requireAuth(http.HandlerFunc(s.handleOpsStatus)))
+	s.mux.Handle("POST /api/ops/opencode/stop", s.requireAuth(http.HandlerFunc(s.handleStopOpenCode)))
+	s.mux.Handle("GET /api/ops/sessions", s.requireAuth(http.HandlerFunc(s.handleListOpsSessions)))
+	s.mux.Handle("POST /api/ops/sessions", s.requireAuth(http.HandlerFunc(s.handleCreateOpsSession)))
+	s.mux.Handle("GET /api/ops/sessions/{id}/messages", s.requireAuth(http.HandlerFunc(s.handleGetOpsSessionMessages)))
+	s.mux.Handle("POST /api/ops/sessions/{id}/settings", s.requireAuth(http.HandlerFunc(s.handleUpdateOpsSessionSettings)))
+	s.mux.Handle("DELETE /api/ops/sessions/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteOpsSession)))
+	s.mux.Handle("GET /api/ops/notes", s.requireAuth(http.HandlerFunc(s.handleGetOpsNotes)))
+	s.mux.Handle("POST /api/ops/notes", s.requireAuth(http.HandlerFunc(s.handleSaveOpsNote)))
 
 	s.mux.Handle("GET /diagnosis/logPath", s.requireAuth(http.HandlerFunc(s.handleDiscoverLogPath)))
 	s.mux.Handle("POST /diagnosis/config/add", s.requireAuth(http.HandlerFunc(s.handleAddConfig)))
@@ -124,7 +155,7 @@ func (s *Server) registerRoutes() {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"status":         "ok",
 		"version":        s.version,
 		"llmConfigured":  s.llm.Configured(),
@@ -133,7 +164,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"oneBotEnabled":  s.notifier.OneBotConfigured(),
 		"mailConfigured": s.notifier.MailConfigured(),
 		"timestamp":      time.Now().Format(time.RFC3339),
-	})
+	}
+	if s.opencode != nil && s.opencode.Manager() != nil {
+		payload["opencode"] = s.opencode.Manager().Status()
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
@@ -158,7 +193,6 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// SPA fallback to index.html for client-side routes
 	indexBytes, err := fs.ReadFile(s.staticFS, "index.html")
 	if err != nil {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -224,7 +258,7 @@ func (s *Server) corsAndLogMiddleware(next http.Handler) http.Handler {
 		}
 		start := time.Now()
 		next.ServeHTTP(w, r)
-		if !strings.HasPrefix(r.URL.Path, "/assets/") {
+		if !strings.HasPrefix(r.URL.Path, "/assets/") && r.URL.Path != "/internal/mcp" {
 			slog.Debug("http request", "method", r.Method, "path", r.URL.Path, "elapsed", time.Since(start).Round(time.Millisecond))
 		}
 	})

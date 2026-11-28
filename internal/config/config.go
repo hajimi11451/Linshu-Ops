@@ -54,6 +54,15 @@ type Config struct {
 	OneBotTargetQQ    string
 
 	AlertWebhookURL string
+
+	OpenCodeEnabled      bool
+	OpenCodeBinary       string
+	OpenCodeDataDir      string
+	OpenCodePort         int
+	OpenCodeIdleTimeout  time.Duration
+	OpenCodeMaxRSSMB     int
+	OpenCodeDefaultMode  string // "native" | "opencode"
+	DefaultApprovalMode  string // "manual" | "auto"
 }
 
 // Load reads optional .env file and environment variables into Config.
@@ -123,6 +132,15 @@ func Load() *Config {
 		OneBotTargetQQ:    getEnv("ONEBOT_TARGET_QQ", ""),
 
 		AlertWebhookURL: strings.TrimSpace(getEnv("ALERT_WEBHOOK_URL", "")),
+
+		OpenCodeEnabled:     getEnvBool("OPENCODE_ENABLED", true),
+		OpenCodeBinary:      getEnv("OPENCODE_BIN", "opencode"),
+		OpenCodeDataDir:     getEnv("OPENCODE_DATA_DIR", filepath.Join(dataDir, "opencode")),
+		OpenCodePort:        getEnvInt("OPENCODE_PORT", 14096),
+		OpenCodeIdleTimeout: time.Duration(maxInt(getEnvInt("OPENCODE_IDLE_MINUTES", 10), 1)) * time.Minute,
+		OpenCodeMaxRSSMB:    maxInt(getEnvInt("OPENCODE_MAX_RSS_MB", 400), 200),
+		OpenCodeDefaultMode: strings.ToLower(getEnv("OPENCODE_DEFAULT_MODE", "native")),
+		DefaultApprovalMode: strings.ToLower(getEnv("DEFAULT_APPROVAL_MODE", "manual")),
 	}
 }
 
@@ -174,6 +192,21 @@ func getEnvInt(key string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+func getEnvBool(key string, fallback bool) bool {
+	v := strings.ToLower(getEnv(key, ""))
+	if v == "" {
+		return fallback
+	}
+	switch v {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
 }
 
 func maxInt(a, b int) int {

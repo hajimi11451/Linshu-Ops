@@ -126,8 +126,10 @@ CREATE TABLE IF NOT EXISTS user_processes (
 
 CREATE INDEX IF NOT EXISTS idx_process_user_time ON user_processes(user_id, process_time DESC);
 `
-	_, err := s.db.Exec(schema)
-	return err
+	if _, err := s.db.Exec(schema); err != nil {
+		return err
+	}
+	return s.migrateSessions()
 }
 
 func formatTime(t time.Time) string {

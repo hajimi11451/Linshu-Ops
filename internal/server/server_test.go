@@ -15,22 +15,27 @@ import (
 	"github.com/hajimi11451/Linshu-Ops/internal/llm"
 	"github.com/hajimi11451/Linshu-Ops/internal/monitor"
 	"github.com/hajimi11451/Linshu-Ops/internal/notify"
+	"github.com/hajimi11451/Linshu-Ops/internal/opencode"
 	"github.com/hajimi11451/Linshu-Ops/internal/store"
+	"github.com/hajimi11451/Linshu-Ops/internal/workspace"
 )
 
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
 	cfg := &config.Config{
-		JWTSecret:          "unit-test-jwt-secret-key-32-bytes",
-		JWTTTL:             time.Hour,
-		JWTCookieName:      "linshu_token",
-		EncryptionKey:      "unit-test-enc-secret-key-32-bytes",
-		LLMBaseURL:         "https://api.deepseek.com",
-		LLMModel:           "deepseek-flash",
-		LLMAgentModel:      "deepseek-flash",
-		MonitorInterval:    30 * time.Second,
-		MonitorConcurrency: 2,
-		AlertCooldown:      30 * time.Minute,
+		JWTSecret:           "unit-test-jwt-secret-key-32-bytes",
+		JWTTTL:              time.Hour,
+		JWTCookieName:       "linshu_token",
+		EncryptionKey:       "unit-test-enc-secret-key-32-bytes",
+		LLMBaseURL:          "https://api.deepseek.com",
+		LLMModel:            "deepseek-flash",
+		LLMAgentModel:       "deepseek-flash",
+		MonitorInterval:     30 * time.Second,
+		MonitorConcurrency:  2,
+		AlertCooldown:       30 * time.Minute,
+		OpenCodeDataDir:     t.TempDir(),
+		OpenCodeDefaultMode: "native",
+		DefaultApprovalMode: "manual",
 	}
 	cipher, err := crypto.NewCipher(cfg.EncryptionKey)
 	if err != nil {
@@ -48,7 +53,11 @@ func newTestServer(t *testing.T) *Server {
 	diag := diagnosis.NewService(st, llmClient, mon, 5*time.Minute, 2)
 	orch := agent.NewOrchestrator(llmClient, mon, diag)
 	noti := notify.NewNotifier(cfg, st)
-	return New(cfg, "test", st, jwtMgr, llmClient, mon, diag, orch, noti, nil)
+	wsMgr := workspace.NewManager(cfg.OpenCodeDataDir, st)
+	ocMgr := opencode.NewManager(cfg)
+	mcpGw := opencode.NewMCPGateway(ocMgr.MCPToken(), st, mon, diag, wsMgr)
+	ocRt := opencode.NewRuntime(ocMgr, mcpGw, st, mon, wsMgr)
+	return New(cfg, "test", st, jwtMgr, llmClient, mon, diag, orch, noti, wsMgr, ocRt, nil)
 }
 
 func TestAuthAndCoreEndpoints(t *testing.T) {

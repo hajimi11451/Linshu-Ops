@@ -8,12 +8,13 @@ Type=simple
 User=xiangyu
 Group=xiangyu
 WorkingDirectory=/mnt/storage/workspace/linshu-ops
+Environment=GOMEMLIMIT=64MiB
 EnvironmentFile=/mnt/storage/workspace/linshu-ops/.env
 ExecStart=/mnt/storage/workspace/linshu-ops/linshu-ops
 Restart=always
 RestartSec=5
-MemoryMax=192M
-CPUQuota=150%
+MemoryMax=512M
+CPUQuota=180%
 StandardOutput=journal
 StandardError=journal
 

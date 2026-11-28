@@ -17,25 +17,18 @@ import (
 	"github.com/hajimi11451/Linshu-Ops/internal/llm"
 	"github.com/hajimi11451/Linshu-Ops/internal/monitor"
 	"github.com/hajimi11451/Linshu-Ops/internal/notify"
+	"github.com/hajimi11451/Linshu-Ops/internal/opencode"
 	"github.com/hajimi11451/Linshu-Ops/internal/server"
 	"github.com/hajimi11451/Linshu-Ops/internal/store"
+	"github.com/hajimi11451/Linshu-Ops/internal/workspace"
 	"github.com/hajimi11451/Linshu-Ops/web"
 )
 
-var version = "v2.0.0"
+var version = "v2.1.0"
 
 func main() {
 	cfg := config.Load()
 	initLogger(cfg.LogLevel)
-
-	slog.Info("starting Linshu-Ops",
-		"version", version,
-		"addr", fmt.Sprintf("%s:%d", cfg.ServerHost, cfg.ServerPort),
-		"db", cfg.DBPath,
-		"llmBaseUrl", cfg.LLMBaseURL,
-		"llmModel", cfg.LLMModel,
-		"llmConfigured", cfg.LLMAPIKey != "",
-	)
 
 	cipher, err := crypto.NewCipher(cfg.EncryptionKey)
 	if err != nil {
@@ -59,14 +52,31 @@ func main() {
 	orch := agent.NewOrchestrator(llmClient, monSvc, diagSvc)
 	noti := notify.NewNotifier(cfg, st)
 
+	wsMgr := workspace.NewManager(cfg.OpenCodeDataDir, st)
+	ocMgr := opencode.NewManager(cfg)
+	mcpGw := opencode.NewMCPGateway(ocMgr.MCPToken(), st, monSvc, diagSvc, wsMgr)
+	ocRuntime := opencode.NewRuntime(ocMgr, mcpGw, st, monSvc, wsMgr)
+
+	slog.Info("starting Linshu-Ops",
+		"version", version,
+		"addr", fmt.Sprintf("%s:%d", cfg.ServerHost, cfg.ServerPort),
+		"db", cfg.DBPath,
+		"llmModel", cfg.LLMModel,
+		"llmConfigured", cfg.LLMAPIKey != "",
+		"opencodeAvailable", ocMgr.Available(),
+		"defaultRuntime", cfg.OpenCodeDefaultMode,
+		"defaultApproval", cfg.DefaultApprovalMode,
+	)
+
 	rootCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	monSvc.Start(rootCtx)
 	diagSvc.Start(rootCtx)
 	noti.Start(rootCtx)
+	ocMgr.StartReaper(rootCtx)
 
-	srv := server.New(cfg, version, st, jwtMgr, llmClient, monSvc, diagSvc, orch, noti, web.DistFS())
+	srv := server.New(cfg, version, st, jwtMgr, llmClient, monSvc, diagSvc, orch, noti, wsMgr, ocRuntime, web.DistFS())
 	httpServer := &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", cfg.ServerHost, cfg.ServerPort),
 		Handler:           srv.Handler(),
@@ -80,10 +90,11 @@ func main() {
 		}
 	}()
 
-	slog.Info("Linshu-Ops v2 is ready", "url", fmt.Sprintf("http://%s:%d", cfg.ServerHost, cfg.ServerPort))
+	slog.Info("Linshu-Ops is ready", "url", fmt.Sprintf("http://%s:%d", cfg.ServerHost, cfg.ServerPort))
 
 	<-rootCtx.Done()
 	slog.Info("shutting down Linshu-Ops gracefully...")
+	ocMgr.Stop()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)

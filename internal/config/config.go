@@ -61,8 +61,11 @@ type Config struct {
 	OpenCodePort         int
 	OpenCodeIdleTimeout  time.Duration
 	OpenCodeMaxRSSMB     int
-	OpenCodeDefaultMode  string // "native" | "opencode"
-	DefaultApprovalMode  string // "manual" | "auto"
+	OpenCodeDefaultMode string // "native" | "opencode"
+	DefaultApprovalMode string // "manual" | "auto"
+
+	ExternalMCPToken string
+	ExternalMCPUser  string
 }
 
 // Load reads optional .env file and environment variables into Config.
@@ -141,6 +144,9 @@ func Load() *Config {
 		OpenCodeMaxRSSMB:    maxInt(getEnvInt("OPENCODE_MAX_RSS_MB", 400), 200),
 		OpenCodeDefaultMode: strings.ToLower(getEnv("OPENCODE_DEFAULT_MODE", "native")),
 		DefaultApprovalMode: strings.ToLower(getEnv("DEFAULT_APPROVAL_MODE", "manual")),
+
+		ExternalMCPToken: strings.TrimSpace(getEnv("EXTERNAL_MCP_TOKEN", "")),
+		ExternalMCPUser:  strings.TrimSpace(getEnv("EXTERNAL_MCP_USER", "")),
 	}
 }
 

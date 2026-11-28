@@ -98,6 +98,9 @@ func (s *Server) registerRoutes() {
 		s.mux.Handle("/internal/mcp", s.opencode.Gateway())
 	}
 
+	// External read-only Streamable-HTTP MCP server for external AIs (Antigravity / 小小诺 / Claude / Cursor)
+	s.mux.HandleFunc("/mcp", s.handleExternalMCP)
+
 	// Public endpoints
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("POST /user/register", s.handleRegister)
@@ -168,6 +171,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if s.opencode != nil && s.opencode.Manager() != nil {
 		payload["opencode"] = s.opencode.Manager().Status()
 	}
+	payload["externalMcpEnabled"] = s.cfg.ExternalMCPToken != ""
 	writeJSON(w, http.StatusOK, payload)
 }
 

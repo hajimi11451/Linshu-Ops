@@ -20,10 +20,7 @@
       <aside class="shell-sidebar custom-scrollbar" aria-label="主导航">
         <div class="sidebar-intro">
           <span class="sidebar-intro__mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
-              <path d="M12 3v4m0 10v4M3 12h4m10 0h4M5.64 5.64l2.83 2.83m7.06 7.06 2.83 2.83m0-12.72-2.83 2.83m-7.06 7.06-2.83 2.83" stroke-width="1.8" stroke-linecap="round" />
-              <circle cx="12" cy="12" r="3.25" stroke-width="1.8" />
-            </svg>
+            <BrandLogo />
           </span>
           <div>
             <p>智能运维工作台</p>
@@ -145,6 +142,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import AppShellHeader from '../components/AppShellHeader.vue'
+import BrandLogo from '../components/BrandLogo.vue'
 import { logout } from '../api/user'
 
 const route = useRoute()
@@ -402,8 +400,8 @@ onUnmounted(() => {
 }
 
 .sidebar-intro__mark svg {
-  width: 1.35rem;
-  height: 1.35rem;
+  width: 1.9rem;
+  height: 1.9rem;
 }
 
 .sidebar-intro p,

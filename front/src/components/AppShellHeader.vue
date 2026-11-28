@@ -21,9 +21,7 @@
 
         <router-link to="/dashboard" class="brand-link" aria-label="前往灵枢智维总览">
           <span class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
-              <path d="M13.4 2.8 5.2 13h5.9l-.5 8.2L18.8 11h-5.9l.5-8.2Z" stroke-width="1.9" stroke-linejoin="round" />
-            </svg>
+            <BrandLogo />
           </span>
           <span class="brand-copy">
             <strong>灵枢智维</strong>
@@ -101,6 +99,7 @@
 <script setup>
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import BrandLogo from './BrandLogo.vue'
 
 const props = defineProps({
   username: { type: String, default: '' },
@@ -175,10 +174,14 @@ const initials = computed(() => {
   border-radius: 13px;
 }
 
-.navigation-trigger svg,
-.brand-mark svg {
+.navigation-trigger svg {
   width: 1.3rem;
   height: 1.3rem;
+}
+
+.brand-mark svg {
+  width: 1.85rem;
+  height: 1.85rem;
 }
 
 .brand-link {

@@ -11,25 +11,45 @@
 
       <div class="assistant-context-metrics">
         <div class="context-metric">
-          <span class="context-metric__label">WebSocket</span>
-          <span class="context-status" :class="connected ? 'is-online' : 'is-offline'">
-            <span class="context-status__dot"></span>
-            {{ connected ? '已连接' : '未连接' }}
-          </span>
+          <span class="context-metric__label">执行引擎</span>
+          <el-radio-group v-model="runtimeMode" size="small" @change="handleModeChange">
+            <el-radio-button value="native">原生轻量</el-radio-button>
+            <el-radio-button value="opencode" :disabled="opsStatus.opencode && !opsStatus.opencode.available">
+              OpenCode
+            </el-radio-button>
+          </el-radio-group>
+          <small v-if="opsStatus.opencode" class="mode-sub-hint">
+            {{ opsStatus.opencode.running ? `运行中 ${opsStatus.opencode.rssMb || 0}MB` : (opsStatus.opencode.available ? '按需待机 0MB' : '未安装') }}
+            <el-button
+              v-if="opsStatus.opencode.running"
+              link
+              type="warning"
+              size="small"
+              style="padding: 0 4px; height: auto"
+              @click="handleStopOpenCode"
+            >释放</el-button>
+          </small>
+        </div>
+        <div class="context-metric">
+          <span class="context-metric__label">审批策略</span>
+          <el-radio-group v-model="approvalMode" size="small" @change="handleModeChange">
+            <el-radio-button value="manual">人工判断</el-radio-button>
+            <el-radio-button value="auto">全部放行</el-radio-button>
+          </el-radio-group>
+          <small class="mode-sub-hint">
+            {{ approvalMode === 'auto' ? '常规变更放行，毁灭性命令仍拦截' : '变更与高危命令需逐次确认' }}
+          </small>
         </div>
         <div class="context-metric context-metric--target">
           <span class="context-metric__label">目标服务器</span>
           <strong class="context-metric__mono" :title="serverIp || '未选择'">{{ serverIp || '未选择' }}</strong>
         </div>
         <div class="context-metric">
-          <span class="context-metric__label">执行能力</span>
-          <span class="capability-badge" :class="hasExecutionCapability ? 'is-ready' : 'is-advisory'">
-            {{ hasExecutionCapability ? '可执行' : '仅咨询' }}
+          <span class="context-metric__label">连接状态</span>
+          <span class="context-status" :class="connected ? 'is-online' : 'is-offline'">
+            <span class="context-status__dot"></span>
+            {{ connected ? 'WS在线' : '未连接' }}
           </span>
-        </div>
-        <div class="context-metric">
-          <span class="context-metric__label">最大轮次</span>
-          <strong>{{ maxRounds }} 轮</strong>
         </div>
       </div>
 
@@ -77,10 +97,36 @@
               </svg>
             </div>
             <div class="target-summary__copy">
-              <span>当前目标</span>
+              <span>当前目标（独立工作目录）</span>
               <strong>{{ serverIp || '尚未选择服务器' }}</strong>
               <small>{{ username ? `SSH 用户：${username}` : '选择保存连接，或展开连接信息手动填写' }}</small>
             </div>
+          </div>
+
+          <div v-if="serverIp" class="server-session-box">
+            <div class="server-session-box__head">
+              <strong>本机隔离会话</strong>
+              <div class="server-session-box__btns">
+                <el-button size="small" link type="primary" @click="handleCreateNewSession">+ 新建</el-button>
+                <el-button size="small" link @click="openNotesDrawer">笔记 ({{ serverNotesCount }})</el-button>
+              </div>
+            </div>
+            <div v-if="serverSessions.length" class="server-session-list">
+              <div
+                v-for="s in serverSessions"
+                :key="s.id"
+                class="server-session-item"
+                :class="{ 'is-active': activeSessionId === s.id }"
+                @click="selectServerSession(s)"
+              >
+                <div class="server-session-item__main">
+                  <span class="server-session-item__title">{{ s.title || `会话 #${s.id}` }}</span>
+                  <small>{{ s.runtimeMode === 'opencode' ? 'OpenCode' : '原生' }} · {{ s.approvalMode === 'auto' ? '放行' : '人工' }}</small>
+                </div>
+                <el-button link type="danger" size="small" @click.stop="handleDeleteSession(s)">×</el-button>
+              </div>
+            </div>
+            <p v-else class="server-session-empty">发送首条消息自动创建本机专属会话</p>
           </div>
 
           <details class="credentials-disclosure">
@@ -381,13 +427,67 @@
         </div>
       </aside>
     </div>
+
+    <el-drawer v-model="notesDrawerVisible" size="min(680px, 92vw)" destroy-on-close>
+      <template #header>
+        <div class="notes-drawer-head">
+          <div>
+            <h3>服务器专属笔记 · {{ serverIp }}</h3>
+            <p>仅限本服务器隔离目录 <code>notes/</code>，不会与其他服务器共享</p>
+          </div>
+          <el-button size="small" type="primary" @click="startNewNote">+ 新建笔记</el-button>
+        </div>
+      </template>
+
+      <div class="notes-drawer-body">
+        <div class="notes-sidebar">
+          <div
+            v-for="n in serverNotes"
+            :key="n.name"
+            class="note-list-item"
+            :class="{ 'is-active': noteEditor.filename === n.name }"
+            @click="loadNoteContent(n.name)"
+          >
+            <strong>{{ n.name }}</strong>
+            <small>{{ n.size }} B</small>
+          </div>
+          <p v-if="!serverNotes.length" class="server-session-empty">暂无排障笔记，Agent 或你可随时写入。</p>
+        </div>
+        <div class="notes-editor">
+          <el-input v-model="noteEditor.filename" placeholder="笔记文件名，如 nginx-502.md" size="small" />
+          <el-input
+            v-model="noteEditor.content"
+            type="textarea"
+            :rows="14"
+            placeholder="记录该服务器的项目路径、容器名、排障经验（Markdown）..."
+          />
+          <div style="display:flex; justify-content:flex-end; gap:8px;">
+            <el-button size="small" @click="refreshServerNotes">刷新</el-button>
+            <el-button size="small" type="primary" :loading="savingNote" @click="handleSaveNote">保存笔记</el-button>
+          </div>
+        </div>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import { listConfigs } from '../api/diagnosis'
+import {
+  getOpsStatus,
+  stopOpenCodeEngine,
+  listOpsSessions,
+  createOpsSession,
+  getOpsSessionMessages,
+  updateOpsSessionSettings,
+  deleteOpsSession,
+  listOpsNotes,
+  readOpsNote,
+  saveOpsNote,
+} from '../api/ops'
 import InlineMetricsTemplate from '../components/InlineMetricsTemplate.vue'
 import MarkdownIt from 'markdown-it'
 
@@ -408,8 +508,20 @@ const connected = ref(false)
 const serverIp = ref('')
 const username = ref('')
 const password = ref('')
+const privateKey = ref('')
 const execute = ref(true)
 const maxRounds = ref(15)
+const runtimeMode = ref('native')
+const approvalMode = ref('manual')
+const opsStatus = ref({})
+const serverSessions = ref([])
+const activeSessionId = ref(null)
+const serverWorkspaceDir = ref('')
+const serverNotesCount = ref(0)
+const notesDrawerVisible = ref(false)
+const serverNotes = ref([])
+const savingNote = ref(false)
+const noteEditor = ref({ filename: '', content: '' })
 const isAgentRunning = ref(false)
 const selectedSavedConnection = ref('')
 const savedConnections = ref([])
@@ -431,7 +543,7 @@ let executionEventSequence = 0
 const hasExecutionCapability = computed(() => Boolean(
   String(serverIp.value || '').trim()
   && String(username.value || '').trim()
-  && String(password.value || ''),
+  && (String(password.value || '') || String(privateKey.value || '')),
 ))
 
 const executionStateMeta = computed(() => {
@@ -592,11 +704,12 @@ const appendTimeoutMessage = async () => {
   await scrollChatToBottom()
 }
 
-const appendRiskConfirmMessage = async (command, riskLevel, reason) => {
+const appendRiskConfirmMessage = async (command, riskLevel, reason, approvalId = '') => {
   messages.value.push({
     role: 'assistant',
     type: 'risk_confirm',
     command,
+    approvalId: approvalId || '',
     riskLevel: riskLevel || 'high',
     reason: reason || '',
     handled: false,
@@ -693,7 +806,7 @@ const clearPendingTask = async () => {
 }
 
 const hasCompleteConnection = () => {
-  return Boolean(serverIp.value && username.value && password.value)
+  return Boolean(serverIp.value && username.value && (password.value || privateKey.value))
 }
 
 const tryApplyPendingConnection = pendingTask => {
@@ -916,9 +1029,21 @@ const connectWs = () => {
           await appendMessage('assistant', summary)
         }
 
+        if (data.sessionId) {
+          activeSessionId.value = data.sessionId
+          loadServerSessions(serverIp.value, false)
+        }
+        if (data.runtimeMode) {
+          runtimeMode.value = data.runtimeMode
+        }
+        if (data.approvalMode) {
+          approvalMode.value = data.approvalMode
+        }
+        refreshOpsStatus()
+
         if (data.needRiskConfirm && data.riskCommand) {
-          pushExecutionEvent('等待高风险确认', data.riskCommand, 'danger')
-          await appendRiskConfirmMessage(data.riskCommand, data.riskLevel, data.reply)
+          pushExecutionEvent('等待人工审批确认', data.riskCommand, 'danger')
+          await appendRiskConfirmMessage(data.riskCommand, data.riskLevel, data.reply, data.approvalId)
         } else if (data.timeout) {
           pushExecutionEvent('任务已暂停', '达到最大执行轮次，可在当前会话中继续。', 'warning')
           await appendTimeoutMessage()
@@ -1027,9 +1152,13 @@ const sendMessage = async presetText => {
     type: 'ops_chat',
     query: text,
     execute: shouldExecute,
+    sessionId: activeSessionId.value || 0,
+    runtimeMode: runtimeMode.value,
+    approvalMode: approvalMode.value,
     serverIp: serverIp.value,
     username: username.value,
     password: password.value,
+    privateKey: privateKey.value,
     maxRounds: Math.min(50, Math.max(1, Number(maxRounds.value) || 15)),
   }
 
@@ -1104,25 +1233,30 @@ const confirmRiskExecute = async msg => {
     await appendMessage('assistant', '当前未连接，无法执行高风险命令。')
     return
   }
-  if (!serverIp.value || !username.value || !password.value) {
+  if (!serverIp.value || !username.value || (!password.value && !privateKey.value)) {
     await appendMessage('assistant', '请先填写服务器连接信息后再执行。')
     return
   }
 
-  await appendMessage('assistant', '收到高风险执行确认，正在执行中...')
+  await appendMessage('assistant', '收到审批确认，正在执行中...')
   isAgentRunning.value = true
   executionState.value = 'running'
-  pushExecutionEvent('高风险命令已获确认', msg.command, 'danger')
+  pushExecutionEvent('命令审批已通过', msg.command, 'danger')
   lastTaskDoneDigest.value = ''
   lastTaskFailedDigest.value = ''
   stepTitleMap.value = {}
-  markInteractiveHandled(msg, '已确认高风险执行，正在处理。', 'danger')
+  markInteractiveHandled(msg, '已确认执行，正在处理。', 'danger')
   ws.value.send(JSON.stringify({
     type: 'risk_execute',
+    approvalId: msg.approvalId || '',
     command: msg.command,
+    sessionId: activeSessionId.value || 0,
+    runtimeMode: runtimeMode.value,
+    approvalMode: approvalMode.value,
     serverIp: serverIp.value,
     username: username.value,
     password: password.value,
+    privateKey: privateKey.value,
   }))
 }
 
@@ -1226,24 +1360,201 @@ const loadSavedConnections = async () => {
       const ip = item?.serverIp || ''
       const user = item?.username || ''
       const pass = item?.password || ''
-      if (!ip || !user || !pass) return
-      const key = `${ip}__${user}__${pass}`
+      const pkey = item?.privateKey || ''
+      if (!ip || !user || (!pass && !pkey)) return
+      const key = `${ip}__${user}`
       if (!unique.has(key)) {
         unique.set(key, {
           id: key,
           serverIp: ip,
           username: user,
           password: pass,
+          privateKey: pkey,
           label: `${ip} | ${user}`,
         })
       }
     })
     savedConnections.value = Array.from(unique.values())
+    if (!serverIp.value && savedConnections.value.length > 0) {
+      selectedSavedConnection.value = savedConnections.value[0].id
+      handleSavedConnectionChange(savedConnections.value[0].id)
+    }
   } catch (error) {
     console.error('Failed to load saved connections', error)
   } finally {
     savedConnectionsLoaded.value = true
     await maybeRunPendingTask()
+  }
+}
+
+const refreshOpsStatus = async () => {
+  try {
+    const data = await getOpsStatus()
+    opsStatus.value = data || {}
+    if (!activeSessionId.value) {
+      if (data?.defaultRuntimeMode) runtimeMode.value = data.defaultRuntimeMode
+      if (data?.defaultApprovalMode) approvalMode.value = data.defaultApprovalMode
+    }
+  } catch {
+    // ignore status polling error
+  }
+}
+
+const handleStopOpenCode = async () => {
+  try {
+    await stopOpenCodeEngine()
+    ElMessage.success('OpenCode 已停止并释放内存')
+    await refreshOpsStatus()
+  } catch (err) {
+    ElMessage.error(err?.message || '停止 OpenCode 失败')
+  }
+}
+
+const loadServerSessions = async (ip, autoLoadMessages = true) => {
+  const targetIp = String(ip || '').trim()
+  if (!targetIp) {
+    serverSessions.value = []
+    activeSessionId.value = null
+    serverWorkspaceDir.value = ''
+    serverNotesCount.value = 0
+    return
+  }
+  try {
+    const data = await listOpsSessions(targetIp)
+    serverSessions.value = Array.isArray(data?.sessions) ? data.sessions : []
+    serverWorkspaceDir.value = data?.workspaceDir || ''
+    serverNotesCount.value = Number(data?.notesCount || 0)
+
+    if (autoLoadMessages) {
+      if (serverSessions.value.length > 0) {
+        await selectServerSession(serverSessions.value[0])
+      } else {
+        activeSessionId.value = null
+        messages.value = []
+        resetExecutionFeedback('idle')
+      }
+    }
+  } catch (err) {
+    console.error('Failed to load server sessions', err)
+  }
+}
+
+const selectServerSession = async sess => {
+  if (!sess?.id) return
+  activeSessionId.value = sess.id
+  runtimeMode.value = sess.runtimeMode || 'native'
+  approvalMode.value = sess.approvalMode || 'manual'
+  resetExecutionFeedback('idle')
+  try {
+    const data = await getOpsSessionMessages(sess.id)
+    const list = Array.isArray(data?.messages) ? data.messages : []
+    messages.value = list.map(m => ({
+      role: m.role || 'assistant',
+      type: m.type === 'risk_confirm' ? 'text' : (m.type || 'text'),
+      content: m.content || '',
+    }))
+    await scrollChatToBottom()
+  } catch (err) {
+    console.error('Failed to load session messages', err)
+  }
+}
+
+const handleCreateNewSession = async () => {
+  if (!serverIp.value) return
+  try {
+    const created = await createOpsSession({
+      serverIp: serverIp.value,
+      runtimeMode: runtimeMode.value,
+      approvalMode: approvalMode.value,
+    })
+    await loadServerSessions(serverIp.value, false)
+    if (created?.id) {
+      activeSessionId.value = created.id
+      messages.value = []
+      resetExecutionFeedback('idle')
+      ElMessage.success(`已为 ${serverIp.value} 创建独立新会话`)
+    }
+  } catch (err) {
+    ElMessage.error(err?.message || '创建会话失败')
+  }
+}
+
+const handleDeleteSession = async sess => {
+  try {
+    await deleteOpsSession(sess.id)
+    ElMessage.success('会话已删除')
+    await loadServerSessions(serverIp.value, true)
+  } catch (err) {
+    ElMessage.error(err?.message || '删除会话失败')
+  }
+}
+
+const handleModeChange = async () => {
+  if (activeSessionId.value) {
+    try {
+      await updateOpsSessionSettings(activeSessionId.value, {
+        runtimeMode: runtimeMode.value,
+        approvalMode: approvalMode.value,
+      })
+      await loadServerSessions(serverIp.value, false)
+    } catch (err) {
+      ElMessage.error(err?.message || '更新模式失败')
+    }
+  }
+}
+
+const openNotesDrawer = async () => {
+  if (!serverIp.value) return
+  notesDrawerVisible.value = true
+  await refreshServerNotes()
+}
+
+const refreshServerNotes = async () => {
+  if (!serverIp.value) return
+  try {
+    const data = await listOpsNotes(serverIp.value)
+    serverNotes.value = Array.isArray(data?.notes) ? data.notes : []
+    serverNotesCount.value = serverNotes.value.length
+    if (serverNotes.value.length > 0 && !noteEditor.value.filename) {
+      await loadNoteContent(serverNotes.value[0].name)
+    }
+  } catch (err) {
+    ElMessage.error(err?.message || '加载笔记失败')
+  }
+}
+
+const loadNoteContent = async name => {
+  try {
+    const data = await readOpsNote(serverIp.value, name)
+    noteEditor.value = { filename: data?.name || name, content: data?.content || '' }
+  } catch (err) {
+    ElMessage.error(err?.message || '读取笔记失败')
+  }
+}
+
+const startNewNote = () => {
+  noteEditor.value = { filename: '', content: '' }
+}
+
+const handleSaveNote = async () => {
+  if (!noteEditor.value.filename.trim()) {
+    ElMessage.warning('请填写笔记文件名')
+    return
+  }
+  savingNote.value = true
+  try {
+    const saved = await saveOpsNote({
+      serverIp: serverIp.value,
+      filename: noteEditor.value.filename.trim(),
+      content: noteEditor.value.content || '',
+    })
+    noteEditor.value.filename = saved?.name || noteEditor.value.filename
+    ElMessage.success('已保存到本机 notes/ 目录')
+    await refreshServerNotes()
+  } catch (err) {
+    ElMessage.error(err?.message || '保存笔记失败')
+  } finally {
+    savingNote.value = false
   }
 }
 
@@ -1253,6 +1564,8 @@ const handleSavedConnectionChange = value => {
   serverIp.value = target.serverIp
   username.value = target.username
   password.value = target.password
+  privateKey.value = target.privateKey || ''
+  loadServerSessions(target.serverIp, true)
 }
 
 const renderMarkdown = content => {
@@ -1556,6 +1869,7 @@ const humanLikeDelay = () => {
 }
 
 onMounted(() => {
+  refreshOpsStatus()
   connectWs()
   loadSavedConnections()
 })
@@ -2904,6 +3218,161 @@ onUnmounted(() => {
   .execution-panel__body {
     max-height: none;
   }
+}
+
+.mode-sub-hint {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.72rem;
+  color: var(--assistant-muted);
+  white-space: nowrap;
+}
+
+.server-session-box {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border-radius: 1rem;
+  border: 1px solid var(--assistant-border);
+  background: var(--assistant-panel-soft);
+}
+
+.server-session-box__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  color: var(--assistant-ink);
+}
+
+.server-session-box__btns {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.server-session-list {
+  display: grid;
+  gap: 0.35rem;
+  max-height: 11rem;
+  overflow-y: auto;
+}
+
+.server-session-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding: 0.48rem 0.65rem;
+  border-radius: 0.75rem;
+  border: 1px solid transparent;
+  background: var(--assistant-panel);
+  cursor: pointer;
+  transition: all 160ms ease;
+}
+
+.server-session-item:hover {
+  border-color: rgba(25, 191, 174, 0.45);
+}
+
+.server-session-item.is-active {
+  border-color: var(--assistant-brand);
+  background: #eaf9f6;
+}
+
+.server-session-item__main {
+  display: grid;
+  min-width: 0;
+  gap: 0.1rem;
+}
+
+.server-session-item__title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--assistant-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-session-item__main small {
+  font-size: 0.7rem;
+  color: var(--assistant-muted);
+}
+
+.server-session-empty {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--assistant-muted);
+}
+
+.notes-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+.notes-drawer-head h3 {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--assistant-ink);
+}
+
+.notes-drawer-head p {
+  margin: 0.2rem 0 0;
+  font-size: 0.78rem;
+  color: var(--assistant-muted);
+}
+
+.notes-drawer-body {
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr);
+  gap: 1rem;
+}
+
+.notes-sidebar {
+  display: grid;
+  align-content: start;
+  gap: 0.4rem;
+  border-right: 1px dashed var(--assistant-border);
+  padding-right: 0.75rem;
+}
+
+.note-list-item {
+  display: grid;
+  gap: 0.15rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: 0.65rem;
+  border: 1px solid var(--assistant-border);
+  background: #fffdf6;
+  cursor: pointer;
+}
+
+.note-list-item.is-active {
+  border-color: var(--assistant-brand);
+  background: #eaf9f6;
+}
+
+.note-list-item strong {
+  font-size: 0.8rem;
+  color: var(--assistant-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note-list-item small {
+  font-size: 0.7rem;
+  color: var(--assistant-muted);
+}
+
+.notes-editor {
+  display: grid;
+  gap: 0.65rem;
+  align-content: start;
 }
 
 @media (prefers-reduced-motion: reduce) {

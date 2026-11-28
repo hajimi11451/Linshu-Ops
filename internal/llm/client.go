@@ -14,11 +14,12 @@ import (
 
 // Message represents an OpenAI-compatible chat message (used with DeepSeek V4.1 API).
 type Message struct {
-	Role       string     `json:"role"`
-	Content    string     `json:"content"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	Name       string     `json:"name,omitempty"`
+	Role             string     `json:"role"`
+	Content          string     `json:"content"`
+	ReasoningContent string     `json:"reasoning_content,omitempty"`
+	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string     `json:"tool_call_id,omitempty"`
+	Name             string     `json:"name,omitempty"`
 }
 
 type ToolCall struct {
@@ -98,11 +99,12 @@ func (c *Client) completionsURL() string {
 }
 
 type chatCompletionReq struct {
-	Model          string           `json:"model"`
-	Messages       []Message        `json:"messages"`
-	Tools          []map[string]any `json:"tools,omitempty"`
-	Temperature    *float64         `json:"temperature,omitempty"`
-	ResponseFormat map[string]any   `json:"response_format,omitempty"`
+	Model           string           `json:"model"`
+	Messages        []Message        `json:"messages"`
+	Tools           []map[string]any `json:"tools,omitempty"`
+	Temperature     *float64         `json:"temperature,omitempty"`
+	ReasoningEffort string           `json:"reasoning_effort,omitempty"`
+	ResponseFormat  map[string]any   `json:"response_format,omitempty"`
 }
 
 type chatCompletionResp struct {
@@ -131,6 +133,9 @@ func (c *Client) Complete(ctx context.Context, model string, messages []Message,
 		Messages:    messages,
 		Tools:       tools,
 		Temperature: &temp,
+	}
+	if strings.Contains(strings.ToLower(c.baseURL), "deepseek.com") && strings.HasPrefix(strings.ToLower(model), "deepseek-") {
+		reqBody.ReasoningEffort = "low"
 	}
 	if jsonMode {
 		reqBody.ResponseFormat = map[string]any{"type": "json_object"}

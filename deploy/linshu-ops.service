@@ -1,0 +1,21 @@
+[Unit]
+Description=Linshu-Ops v2 Lightweight AI Operations Platform
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=xiangyu
+Group=xiangyu
+WorkingDirectory=/mnt/storage/workspace/linshu-ops
+EnvironmentFile=/mnt/storage/workspace/linshu-ops/.env
+ExecStart=/mnt/storage/workspace/linshu-ops/linshu-ops
+Restart=always
+RestartSec=5
+MemoryMax=192M
+CPUQuota=150%
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -165,7 +165,7 @@ EXTERNAL_MCP_USER=xiangyu
 ```bash
 linshu-ctl overview
 linshu-ctl alerts --limit 10
-linshu-ctl logs <server> docker:snowluma --lines 80 --keyword ERROR
+linshu-ctl logs <server> docker:snowluma -n 80 --grep ERROR
 linshu-ctl notes <server>
 ```
 

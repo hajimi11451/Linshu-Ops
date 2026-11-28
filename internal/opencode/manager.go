@@ -229,8 +229,8 @@ func (m *Manager) ensureStarted(ctx context.Context) error {
 		slog.Info("opencode serve exited", "pid", p)
 	}(cmd, m.pid)
 
-	// Wait until /api/config responds with 200 (max 12s)
-	deadline := time.Now().Add(12 * time.Second)
+	// Wait until /api/session responds with 200 (allow up to 25s for first-boot SQLite migrations on ARM64 HDD)
+	deadline := time.Now().Add(25 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -238,7 +238,7 @@ func (m *Manager) ensureStarted(ctx context.Context) error {
 		if m.isHealthy() {
 			return nil
 		}
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(400 * time.Millisecond)
 	}
 	m.stopLocked()
 	return errors.New("opencode serve 启动超时，请查看 opencode-serve.log")
@@ -293,12 +293,12 @@ func (m *Manager) writeConfigFiles() error {
 }
 
 func (m *Manager) isHealthy() bool {
-	req, err := http.NewRequest(http.MethodGet, m.BaseURL()+"/api/config", nil)
+	req, err := http.NewRequest(http.MethodGet, m.BaseURL()+"/api/session", nil)
 	if err != nil {
 		return false
 	}
 	req.SetBasicAuth("opencode", m.serverPassword)
-	hc := &http.Client{Timeout: 1500 * time.Millisecond}
+	hc := &http.Client{Timeout: 4 * time.Second}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return false

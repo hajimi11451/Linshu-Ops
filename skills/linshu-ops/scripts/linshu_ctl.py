@@ -100,8 +100,11 @@ def print_overview(data: dict):
         temp = f" | 温度 {s['cpuTemp']}" if s.get("cpuTemp") else ""
         disk = f" | 磁盘 {s['diskUsage']}" if s.get("diskUsage") else ""
         load = f" | 负载 {s['loadAvg']}" if s.get("loadAvg") else ""
+        alias = (s.get("serverAlias") or "").strip()
+        ip = s.get("serverIp") or "-"
+        label = f"{alias} ({ip})" if alias else ip
         print(
-            f"· {s.get('serverIp')} [{status}] 健康 {s.get('healthScore', 0)}分({s.get('healthLabel', '-')})"
+            f"· {label} [{status}] 健康 {s.get('healthScore', 0)}分({s.get('healthLabel', '-')})"
             f" | CPU {fmt_pct(s.get('cpuUsage'))} | 内存 {fmt_pct(s.get('memUsage'))}"
             f" ({s.get('availableMemory') or '-'}/{s.get('totalMemory') or '-'})"
             f"{load}{disk}{temp} | 告警 高:{s.get('highRiskCount', 0)}/活跃:{s.get('activeAlertCount', 0)}"

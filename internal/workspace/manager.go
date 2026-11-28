@@ -113,9 +113,15 @@ func (m *Manager) EnsureWorkspace(userID int64, serverIP string, realtime map[st
 		}
 	}
 
+	serverAlias := ""
+	if m.store != nil {
+		serverAlias = m.store.GetServerAlias(userID, normIP)
+	}
+
 	// Non-sensitive server.json (NEVER includes passwords or private keys)
 	meta := map[string]any{
 		"serverIp":     normIP,
+		"serverAlias":  serverAlias,
 		"workspaceDir": wsDir,
 		"updatedAt":    time.Now().Format(time.RFC3339),
 		"os":           realtime["os"],
@@ -129,17 +135,18 @@ func (m *Manager) EnsureWorkspace(userID int64, serverIP string, realtime map[st
 		_ = os.WriteFile(filepath.Join(wsDir, "server.json"), b, 0o644)
 	}
 
-	agentsMD := buildAgentsMD(normIP, realtime, logSources, recentAlerts)
+	agentsMD := buildAgentsMD(normIP, serverAlias, realtime, logSources, recentAlerts)
 	if err := os.WriteFile(filepath.Join(wsDir, "AGENTS.md"), []byte(agentsMD), 0o644); err != nil {
 		return "", fmt.Errorf("write AGENTS.md: %w", err)
 	}
 	return wsDir, nil
 }
 
-func buildAgentsMD(serverIP string, realtime map[string]any, logSources, recentAlerts []map[string]any) string {
+func buildAgentsMD(serverIP, serverAlias string, realtime map[string]any, logSources, recentAlerts []map[string]any) string {
+	label := store.FormatServerLabel(serverIP, serverAlias)
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("# 服务器隔离工作区：%s\n\n", serverIP))
-	sb.WriteString("你正在 **Linshu-Ops v2** 隔离运维沙箱中，专门负责目标 Linux 服务器 **`" + serverIP + "`** 的巡检、日志分析与故障排查。\n\n")
+	sb.WriteString(fmt.Sprintf("# 服务器隔离工作区：%s\n\n", label))
+	sb.WriteString("你正在 **Linshu-Ops v2** 隔离运维沙箱中，专门负责目标 Linux 服务器 **`" + label + "`** 的巡检、日志分析与故障排查。\n\n")
 	sb.WriteString("## 严格隔离与工具规则\n")
 	sb.WriteString("- 你只能使用 `linshu_ops` MCP 提供的受控运维工具（`linshu_get_metrics`、`linshu_read_log`、`linshu_exec`、`linshu_list_notes`、`linshu_read_note`、`linshu_save_note`）操作本服务器。\n")
 	sb.WriteString("- 禁止尝试访问其他服务器目录或 HomeNAS 宿主系统文件。\n")

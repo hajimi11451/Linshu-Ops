@@ -73,10 +73,11 @@ func (n *Notifier) checkAndNotify(ctx context.Context) {
 			u, _ = n.store.GetUserByID(a.UserID)
 			userCache[a.UserID] = u
 		}
-		title := fmt.Sprintf("[Linshu-Ops 高危告警] %s · %s", a.ServerIP, a.Component)
+		serverLabel := store.FormatServerLabel(a.ServerIP, n.store.GetServerAlias(a.UserID, a.ServerIP))
+		title := fmt.Sprintf("[Linshu-Ops 高危告警] %s · %s", serverLabel, a.Component)
 		body := fmt.Sprintf(
 			"服务器: %s\n组件: %s\n风险等级: %s\n时间: %s\n摘要: %s\n根因分析: %s",
-			a.ServerIP, a.Component, a.RiskLevel,
+			serverLabel, a.Component, a.RiskLevel,
 			a.CreatedAt.Format("2006-01-02 15:04:05"),
 			a.ErrorSummary, a.AnalysisResult,
 		)

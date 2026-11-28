@@ -7,8 +7,29 @@ import (
 	"time"
 
 	"github.com/hajimi11451/Linshu-Ops/internal/monitor"
+	"github.com/hajimi11451/Linshu-Ops/internal/sshclient"
 	"github.com/hajimi11451/Linshu-Ops/internal/store"
 )
+
+func (s *Server) hydrateInfoAliases(userID int64, list []*store.Information) {
+	aliases, err := s.store.ListServerAliases(userID)
+	if err != nil || len(aliases) == 0 {
+		return
+	}
+	for _, item := range list {
+		item.ServerAlias = aliases[sshclient.NormalizeServerIP(item.ServerIP)]
+	}
+}
+
+func (s *Server) hydrateProcessAliases(userID int64, list []*store.UserProcess) {
+	aliases, err := s.store.ListServerAliases(userID)
+	if err != nil || len(aliases) == 0 {
+		return
+	}
+	for _, item := range list {
+		item.ServerAlias = aliases[sshclient.NormalizeServerIP(item.ServerIP)]
+	}
+}
 
 func (s *Server) handleSelectAllInfo(w http.ResponseWriter, r *http.Request) {
 	au := authUserFromCtx(r.Context())
@@ -20,6 +41,7 @@ func (s *Server) handleSelectAllInfo(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []*store.Information{}
 	}
+	s.hydrateInfoAliases(au.UserID, list)
 	writeOK(w, list, "")
 }
 
@@ -51,6 +73,7 @@ func (s *Server) handleSelectInfo(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []*store.Information{}
 	}
+	s.hydrateInfoAliases(au.UserID, list)
 	writeOK(w, list, "")
 }
 
@@ -92,6 +115,7 @@ func (s *Server) handleSelectAllProcess(w http.ResponseWriter, r *http.Request) 
 	if list == nil {
 		list = []*store.UserProcess{}
 	}
+	s.hydrateProcessAliases(au.UserID, list)
 	writeOK(w, list, "")
 }
 
@@ -116,6 +140,7 @@ func (s *Server) handleSelectProcess(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []*store.UserProcess{}
 	}
+	s.hydrateProcessAliases(au.UserID, list)
 	writeOK(w, list, "")
 }
 

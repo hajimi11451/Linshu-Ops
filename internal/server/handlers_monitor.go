@@ -28,14 +28,22 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		targetIP = ""
 	}
 
+	aliases, _ := s.store.ListServerAliases(au.UserID)
+	if aliases == nil {
+		aliases = map[string]string{}
+	}
+
 	dashboard := map[string]any{
-		"servers":    servers,
-		"selectedIp": nil,
+		"servers":       servers,
+		"serverAliases": aliases,
+		"selectedIp":    nil,
+		"selectedAlias": "",
 	}
 	if targetIP != "" {
 		history := s.monitor.GetHistory(targetIP)
 		current := s.monitor.GetRealtime(targetIP)
 		dashboard["selectedIp"] = targetIP
+		dashboard["selectedAlias"] = aliases[targetIP]
 		dashboard["history"] = history
 		dashboard["current"] = current
 		dashboard["monitorEnabled"] = enabledMap[targetIP]

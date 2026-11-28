@@ -141,6 +141,17 @@ func (s *Server) resolveExternalMCPUser(overrideUsername string) (*store.User, e
 	return users[0], nil
 }
 
+func (s *Server) resolveExternalServerIP(userID int64, raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if byAlias := s.store.FindServerIPByAlias(userID, trimmed); byAlias != "" {
+		return sshclient.NormalizeServerIP(byAlias)
+	}
+	return sshclient.NormalizeServerIP(trimmed)
+}
+
 func (s *Server) dispatchExternalMCPTool(ctx context.Context, user *store.User, name string, args map[string]any) (string, bool) {
 	if args == nil {
 		args = map[string]any{}
@@ -149,6 +160,7 @@ func (s *Server) dispatchExternalMCPTool(ctx context.Context, user *store.User, 
 	switch name {
 	case "linshu_overview":
 		servers, enabledMap := s.monitor.GetMonitoredIPs(user.ID)
+		aliases, _ := s.store.ListServerAliases(user.ID)
 		logConfigs, _ := s.store.ListUserConfigsByKey(user.ID, store.ConfigKeyErrorLogPath)
 		logCountByIP := map[string]int{}
 		for _, c := range logConfigs {
@@ -168,6 +180,7 @@ func (s *Server) dispatchExternalMCPTool(ctx context.Context, user *store.User, 
 			}
 			items = append(items, map[string]any{
 				"serverIp":         ip,
+				"serverAlias":      aliases[ip],
 				"monitorEnabled":   enabledMap[ip],
 				"os":               cur["os"],
 				"processor":        cur["processor"],
@@ -200,7 +213,7 @@ func (s *Server) dispatchExternalMCPTool(ctx context.Context, user *store.User, 
 		return mustCompactJSON(out), false
 
 	case "linshu_server_metrics":
-		ip := sshclient.NormalizeServerIP(strField(args, "server_ip"))
+		ip := s.resolveExternalServerIP(user.ID, strField(args, "server_ip"))
 		if ip == "" {
 			return "参数 server_ip 不能为空", true
 		}
@@ -219,6 +232,7 @@ func (s *Server) dispatchExternalMCPTool(ctx context.Context, user *store.User, 
 		}
 		return mustCompactJSON(map[string]any{
 			"serverIp":      ip,
+			"serverAlias":   s.store.GetServerAlias(user.ID, ip),
 			"timeRange":     tr,
 			"current":       cur,
 			"healthState":   health,
@@ -230,7 +244,7 @@ func (s *Server) dispatchExternalMCPTool(ctx context.Context, user *store.User, 
 	case "linshu_list_alerts":
 		f := store.InfoFilter{
 			UserID:    user.ID,
-			ServerIP:  sshclient.NormalizeServerIP(strField(args, "server_ip")),
+			ServerIP:  s.resolveExternalServerIP(user.ID, strField(args, "server_ip")),
 			RiskLevel: strField(args, "risk_level"),
 		}
 		if f.RiskLevel != "" {
@@ -250,11 +264,13 @@ func (s *Server) dispatchExternalMCPTool(ctx context.Context, user *store.User, 
 		if len(infos) > limit {
 			infos = infos[:limit]
 		}
+		aliases, _ := s.store.ListServerAliases(user.ID)
 		compact := make([]map[string]any, 0, len(infos))
 		for _, a := range infos {
 			compact = append(compact, map[string]any{
 				"id":               a.ID,
 				"serverIp":         a.ServerIP,
+				"serverAlias":      aliases[sshclient.NormalizeServerIP(a.ServerIP)],
 				"component":        a.Component,
 				"riskLevel":        a.RiskLevel,
 				"errorSummary":     a.ErrorSummary,
@@ -269,11 +285,12 @@ func (s *Server) dispatchExternalMCPTool(ctx context.Context, user *store.User, 
 		}), false
 
 	case "linshu_list_log_configs":
-		filterIP := sshclient.NormalizeServerIP(strField(args, "server_ip"))
+		filterIP := s.resolveExternalServerIP(user.ID, strField(args, "server_ip"))
 		configs, err := s.store.ListUserConfigsByKey(user.ID, store.ConfigKeyErrorLogPath)
 		if err != nil {
 			return "查询日志配置失败: " + err.Error(), true
 		}
+		aliases, _ := s.store.ListServerAliases(user.ID)
 		out := make([]map[string]any, 0, len(configs))
 		for _, c := range configs {
 			ip := sshclient.NormalizeServerIP(c.ServerIP)
@@ -281,12 +298,13 @@ func (s *Server) dispatchExternalMCPTool(ctx context.Context, user *store.User, 
 				continue
 			}
 			out = append(out, map[string]any{
-				"id":        c.ID,
-				"serverIp":  ip,
-				"component": c.Component,
-				"logPath":   c.ConfigValue,
-				"useSudo":   c.UseSudo,
-				"enabled":   c.IsEnabled != 0,
+				"id":          c.ID,
+				"serverIp":    ip,
+				"serverAlias": aliases[ip],
+				"component":   c.Component,
+				"logPath":     c.ConfigValue,
+				"useSudo":     c.UseSudo,
+				"enabled":     c.IsEnabled != 0,
 			})
 		}
 		return mustCompactJSON(map[string]any{"count": len(out), "configs": out}), false
@@ -312,10 +330,11 @@ func (s *Server) dispatchExternalMCPTool(ctx context.Context, user *store.User, 
 			content = "(日志为空或未命中关键词)"
 		}
 		return mustCompactJSON(map[string]any{
-			"serverIp": ip,
-			"logPath":  logPath,
-			"lines":    lines,
-			"content":  clipRunes(content, 8000),
+			"serverIp":    ip,
+			"serverAlias": s.store.GetServerAlias(user.ID, ip),
+			"logPath":     logPath,
+			"lines":       lines,
+			"content":     clipRunes(content, 8000),
 		}), false
 
 	case "linshu_diagnose_log":
@@ -337,6 +356,7 @@ func (s *Server) dispatchExternalMCPTool(ctx context.Context, user *store.User, 
 		}
 		return mustCompactJSON(map[string]any{
 			"serverIp":         ip,
+			"serverAlias":      s.store.GetServerAlias(user.ID, ip),
 			"component":        comp,
 			"logPath":          logPath,
 			"riskLevel":        res["riskLevel"],
@@ -347,7 +367,7 @@ func (s *Server) dispatchExternalMCPTool(ctx context.Context, user *store.User, 
 		}), false
 
 	case "linshu_server_notes":
-		ip := sshclient.NormalizeServerIP(strField(args, "server_ip"))
+		ip := s.resolveExternalServerIP(user.ID, strField(args, "server_ip"))
 		if ip == "" {
 			return "参数 server_ip 不能为空", true
 		}
@@ -355,21 +375,30 @@ func (s *Server) dispatchExternalMCPTool(ctx context.Context, user *store.User, 
 			return "工作区管理器未初始化", true
 		}
 		wsDir := s.workspace.DirFor(user.ID, ip)
+		alias := s.store.GetServerAlias(user.ID, ip)
 		if fn := strField(args, "filename"); fn != "" {
 			note, err := s.workspace.ReadNote(wsDir, fn)
 			if err != nil {
 				return "读取笔记失败: " + err.Error(), true
 			}
-			return mustCompactJSON(note), false
+			return mustCompactJSON(map[string]any{
+				"serverIp":    ip,
+				"serverAlias": alias,
+				"name":        note.Name,
+				"size":        note.Size,
+				"updatedAt":   note.UpdatedAt,
+				"content":     note.Content,
+			}), false
 		}
 		notes, err := s.workspace.ListNotes(wsDir)
 		if err != nil {
 			return "列出笔记失败: " + err.Error(), true
 		}
 		return mustCompactJSON(map[string]any{
-			"serverIp": ip,
-			"count":    len(notes),
-			"notes":    notes,
+			"serverIp":    ip,
+			"serverAlias": alias,
+			"count":       len(notes),
+			"notes":       notes,
 		}), false
 
 	default:
@@ -378,7 +407,7 @@ func (s *Server) dispatchExternalMCPTool(ctx context.Context, user *store.User, 
 }
 
 func (s *Server) resolveExternalLogTarget(userID int64, args map[string]any) (string, string, bool, sshclient.Target, error) {
-	ip := sshclient.NormalizeServerIP(strField(args, "server_ip"))
+	ip := s.resolveExternalServerIP(userID, strField(args, "server_ip"))
 	if ip == "" {
 		return "", "", false, sshclient.Target{}, fmt.Errorf("参数 server_ip 不能为空")
 	}
@@ -422,7 +451,7 @@ func externalMCPToolDefs() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"server_ip":  map[string]any{"type": "string", "description": "服务器地址（如 127.0.0.1 或 186.244.238.93:9178）"},
+					"server_ip":  map[string]any{"type": "string", "description": "服务器地址或已设置的服务器别名（如 127.0.0.1、186.244.238.93:9178 或 HomeNAS）"},
 					"time_range": map[string]any{"type": "string", "description": "历史范围：15m / 30m / 1h / 6h / 24h，默认 1h"},
 				},
 				"required": []string{"server_ip"},

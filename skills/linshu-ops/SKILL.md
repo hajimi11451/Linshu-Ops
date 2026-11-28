@@ -12,7 +12,7 @@ description: >-
 
 Use this skill to inspect real-time metrics, health scores, alerts, project logs, and troubleshooting notes managed by **Linshu-Ops v2** (`http://127.0.0.1:9003` / `http://ubuntu22:9003`).
 
-All tools and CLI commands below are **strictly read-only** and never expose SSH passwords or private keys.
+All tools and CLI commands below are **strictly read-only** and never expose SSH passwords or private keys. Every `server_ip` argument accepts either the raw `IP[:Port]` or the user's configured **server alias** (e.g. `HomeNAS`, `APIRoute`).
 
 ## Preferred Access Methods
 

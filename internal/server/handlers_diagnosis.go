@@ -164,10 +164,17 @@ func (s *Server) handleAddServerMonitor(w http.ResponseWriter, r *http.Request) 
 		writeCodeErr(w, http.StatusInternalServerError, "保存服务器监控失败: "+err.Error())
 		return
 	}
+	alias := strings.TrimSpace(req.ServerAlias)
+	if alias != "" {
+		_ = s.store.SetServerAlias(au.UserID, normIP, alias)
+	} else {
+		alias = s.store.GetServerAlias(au.UserID, normIP)
+	}
 
 	writeOK(w, map[string]any{
-		"serverIp":  normIP,
-		"component": "系统监控",
+		"serverIp":    normIP,
+		"serverAlias": alias,
+		"component":   "系统监控",
 		"sample": map[string]any{
 			"success":         true,
 			"serverIp":        normIP,
@@ -176,6 +183,54 @@ func (s *Server) handleAddServerMonitor(w http.ResponseWriter, r *http.Request) 
 			"monitorSettings": settings.ToMap(),
 		},
 	}, "服务器监控添加成功")
+}
+
+func (s *Server) handleSetServerAlias(w http.ResponseWriter, r *http.Request) {
+	au := authUserFromCtx(r.Context())
+	var req struct {
+		ServerIP string `json:"serverIp"`
+		Alias    string `json:"alias"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeCodeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	normIP := sshclient.NormalizeServerIP(req.ServerIP)
+	if normIP == "" {
+		writeCodeErr(w, http.StatusBadRequest, "serverIp 不能为空")
+		return
+	}
+	if err := s.store.SetServerAlias(au.UserID, normIP, req.Alias); err != nil {
+		writeCodeErr(w, http.StatusInternalServerError, "保存别名失败: "+err.Error())
+		return
+	}
+	savedAlias := s.store.GetServerAlias(au.UserID, normIP)
+	if s.workspace != nil {
+		go func(uid int64, ip string) {
+			_, _ = s.workspace.EnsureWorkspace(uid, ip, s.monitor.GetRealtime(ip))
+		}(au.UserID, normIP)
+	}
+	msg := "服务器别名已更新"
+	if savedAlias == "" {
+		msg = "已清除服务器别名"
+	}
+	writeOK(w, map[string]any{
+		"serverIp": normIP,
+		"alias":    savedAlias,
+	}, msg)
+}
+
+func (s *Server) handleListServerAliases(w http.ResponseWriter, r *http.Request) {
+	au := authUserFromCtx(r.Context())
+	aliases, err := s.store.ListServerAliases(au.UserID)
+	if err != nil {
+		writeCodeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if aliases == nil {
+		aliases = map[string]string{}
+	}
+	writeOK(w, aliases, "")
 }
 
 func (s *Server) handleStopServerMonitor(w http.ResponseWriter, r *http.Request) {
@@ -219,6 +274,11 @@ func (s *Server) handleListConfigs(w http.ResponseWriter, r *http.Request) {
 	}
 	if list == nil {
 		list = []*store.ComponentConfig{}
+	}
+	if aliases, err := s.store.ListServerAliases(au.UserID); err == nil && len(aliases) > 0 {
+		for _, item := range list {
+			item.ServerAlias = aliases[sshclient.NormalizeServerIP(item.ServerIP)]
+		}
 	}
 	// Mask raw private keys in list response while keeping compatibility for saved connections
 	writeOK(w, list, "")

@@ -24,6 +24,7 @@ type ComponentConfig struct {
 	ID              int64     `json:"id"`
 	UserID          int64     `json:"userId"`
 	ServerIP        string    `json:"serverIp"`
+	ServerAlias     string    `json:"serverAlias,omitempty"`
 	Username        string    `json:"username"`
 	Password        string    `json:"password"`
 	PrivateKey      string    `json:"privateKey,omitempty"`
@@ -49,6 +50,7 @@ type Information struct {
 	ID               int64     `json:"id"`
 	UserID           int64     `json:"userId"`
 	ServerIP         string    `json:"serverIp"`
+	ServerAlias      string    `json:"serverAlias,omitempty"`
 	Component        string    `json:"component"`
 	ErrorSummary     string    `json:"errorSummary"`
 	AnalysisResult   string    `json:"analysisResult"`
@@ -63,6 +65,7 @@ type UserProcess struct {
 	ID            int64     `json:"id"`
 	UserID        int64     `json:"userId"`
 	ServerIP      string    `json:"serverIp"`
+	ServerAlias   string    `json:"serverAlias,omitempty"`
 	Component     string    `json:"component"`
 	ProblemLog    string    `json:"problemLog"`
 	ProcessMethod string    `json:"processMethod"`

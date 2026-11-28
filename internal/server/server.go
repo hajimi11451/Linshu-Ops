@@ -131,6 +131,8 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("POST /diagnosis/server-monitor/add", s.requireAuth(http.HandlerFunc(s.handleAddServerMonitor)))
 	s.mux.Handle("POST /diagnosis/server-monitor/stop", s.requireAuth(http.HandlerFunc(s.handleStopServerMonitor)))
 	s.mux.Handle("POST /diagnosis/server-monitor/resume", s.requireAuth(http.HandlerFunc(s.handleResumeServerMonitor)))
+	s.mux.Handle("POST /diagnosis/server-monitor/alias", s.requireAuth(http.HandlerFunc(s.handleSetServerAlias)))
+	s.mux.Handle("GET /diagnosis/server-monitor/aliases", s.requireAuth(http.HandlerFunc(s.handleListServerAliases)))
 	s.mux.Handle("POST /diagnosis/execute", s.requireAuth(http.HandlerFunc(s.handleExecuteDiagnosis)))
 	s.mux.Handle("POST /diagnosis/logs/read", s.requireAuth(http.HandlerFunc(s.handleReadLogs)))
 	s.mux.Handle("POST /diagnosis/ai/chat", s.requireAuth(http.HandlerFunc(s.handleAIChat)))

@@ -32,6 +32,9 @@ func TestExternalReadOnlyMCP(t *testing.T) {
 		IsVerified:  1,
 		IsEnabled:   1,
 	})
+	if err := srv.store.SetServerAlias(u.ID, "127.0.0.1", "HomeNAS 树莓派"); err != nil {
+		t.Fatalf("SetServerAlias: %v", err)
+	}
 	wsDir, _ := srv.workspace.EnsureWorkspace(u.ID, "127.0.0.1", nil)
 	_, _ = srv.workspace.SaveNote(wsDir, "check.md", "all healthy")
 
@@ -81,20 +84,20 @@ func TestExternalReadOnlyMCP(t *testing.T) {
 	// 3. Call linshu_overview and verify credentials NEVER leak
 	ov := callExt("tools/call", map[string]any{"name": "linshu_overview", "arguments": map[string]any{}}, false)
 	rawOv, _ := json.Marshal(ov)
-	if !bytes.Contains(rawOv, []byte("127.0.0.1")) {
-		t.Fatalf("overview missing server 127.0.0.1: %s", string(rawOv))
+	if !bytes.Contains(rawOv, []byte("127.0.0.1")) || !bytes.Contains(rawOv, []byte("HomeNAS 树莓派")) {
+		t.Fatalf("overview missing server 127.0.0.1 or alias: %s", string(rawOv))
 	}
 	if bytes.Contains(rawOv, []byte("secret-must-never-leak")) {
 		t.Fatalf("SSH password leaked in external MCP overview!")
 	}
 
-	// 4. Call linshu_server_notes
+	// 4. Call linshu_server_notes using server ALIAS instead of raw IP
 	notesRes := callExt("tools/call", map[string]any{
 		"name":      "linshu_server_notes",
-		"arguments": map[string]any{"server_ip": "127.0.0.1", "filename": "check.md"},
+		"arguments": map[string]any{"server_ip": "homenas", "filename": "check.md"},
 	}, true)
 	rawNotes, _ := json.Marshal(notesRes)
-	if !bytes.Contains(rawNotes, []byte("all healthy")) {
-		t.Fatalf("expected note content, got %s", string(rawNotes))
+	if !bytes.Contains(rawNotes, []byte("all healthy")) || !bytes.Contains(rawNotes, []byte("HomeNAS 树莓派")) {
+		t.Fatalf("expected note content resolved by alias, got %s", string(rawNotes))
 	}
 }

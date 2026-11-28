@@ -38,8 +38,11 @@ var (
 	reIPv4Port      = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b`)
 	reSSHUser       = regexp.MustCompile(`(?i)\b(invalid user|for invalid user|for user|for)\s+\S+(\s+from\b)`)
 	reHex           = regexp.MustCompile(`\b0x[0-9a-fA-F]+\b`)
+	rePortNum       = regexp.MustCompile(`(?i)\bport\s+\d+\b`)
+	reBracketPID    = regexp.MustCompile(`\[\d+\]`)
 	reLongDigits    = regexp.MustCompile(`\b\d{2,}\b`)
 	reMultiSpace    = regexp.MustCompile(`\s+`)
+	reAcceptedLogin = regexp.MustCompile(`(?i)\baccepted\s+(?:password|publickey)\b`)
 )
 
 // isNotableLine 按 RFC 5424 / OTel 严重度判断单行日志是否值得关注。
@@ -74,10 +77,18 @@ func isNotableLine(line string) bool {
 
 // normalizeTemplate 将易变字段（时间、IP、端口、UUID、账号名、数字）替换为 <*>，
 // 使同类型重复报错或肉鸡换 IP 扫端口折叠成同一条模板。
+// 例外：对 SSH 登录成功（Accepted password/publickey）保留用户名与来源 IP，
+// 防止正常本机巡检 IP 与陌生异地 IP 登录被误合并为同一指纹。
 func normalizeTemplate(line string) string {
 	s := strings.TrimSpace(line)
 	s = reLeadingISO.ReplaceAllString(s, "")
 	s = reLeadingSyslog.ReplaceAllString(s, "")
+	if reAcceptedLogin.MatchString(s) {
+		s = rePortNum.ReplaceAllString(s, "port <*>")
+		s = reBracketPID.ReplaceAllString(s, "[<*>]")
+		s = reMultiSpace.ReplaceAllString(s, " ")
+		return strings.TrimSpace(s)
+	}
 	s = reUUID.ReplaceAllString(s, "<*>")
 	s = reIPv4Port.ReplaceAllString(s, "<*>")
 	s = reSSHUser.ReplaceAllString(s, "$1 <*>$2")

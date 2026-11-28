@@ -47,13 +47,27 @@ func TestTriageLogsCollapsesRotatingSSHBruteForce(t *testing.T) {
 	}
 
 	// New distinct security event (successful login) MUST change fingerprint immediately
-	scan3 := scan2 + "\n" + `Nov 28 19:12:00 vps sshd[2209]: Accepted password for root from 8.8.8.8 port 55555 ssh2`
+	scan3 := scan2 + "\n" + `Nov 28 19:12:00 vps sshd[2209]: Accepted password for xiangyu from 39.182.181.190 port 55555 ssh2`
 	r3 := TriageLogs(scan3)
 	if r3.Fingerprint == r2.Fingerprint {
 		t.Fatalf("expected new Accepted password event to produce a new fingerprint")
 	}
 	if r3.Unique != 2 {
 		t.Fatalf("expected 2 unique templates, got %d", r3.Unique)
+	}
+
+	// Same user + same IP on a different ephemeral port keeps the same fingerprint (no polling spam)
+	scan3Repeat := scan2 + "\n" + `Nov 28 19:12:30 vps sshd[2215]: Accepted password for xiangyu from 39.182.181.190 port 55678 ssh2`
+	r3Repeat := TriageLogs(scan3Repeat)
+	if r3Repeat.Fingerprint != r3.Fingerprint {
+		t.Fatalf("expected same accepted user+IP with new port to keep same fingerprint")
+	}
+
+	// Different stranger IP succeeding MUST produce a brand-new fingerprint!
+	scan4Stranger := scan3Repeat + "\n" + `Nov 28 19:13:00 vps sshd[2220]: Accepted password for root from 8.8.8.8 port 44444 ssh2`
+	r4 := TriageLogs(scan4Stranger)
+	if r4.Fingerprint == r3.Fingerprint {
+		t.Fatalf("expected stranger IP Accepted password to trigger a new fingerprint")
 	}
 }
 

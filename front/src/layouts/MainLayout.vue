@@ -211,6 +211,13 @@ const navGroups = [
     title: '系统',
     items: [
       {
+        label: 'AI 模型',
+        description: '切换 AI 源与模型',
+        path: '/ai-settings',
+        match: path => path === '/ai-settings',
+        icon: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Zm6 12l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9L18 15Z',
+      },
+      {
         label: '通知设置',
         description: '告警触达与测试',
         path: '/alert-settings',
@@ -229,7 +236,7 @@ const pageTitle = computed(() => route.meta?.title || activeItem.value?.label ||
 const pageEyebrow = computed(() => activeGroup.value?.title || '智能运维工作台')
 
 const mainContentClass = computed(() => {
-  const isFlushRoute = route.path === '/dashboard' || route.path === '/alert-settings'
+  const isFlushRoute = route.path === '/dashboard' || route.path === '/alert-settings' || route.path === '/ai-settings'
 
   if (isFlushRoute) return 'shell-route shell-route--flush'
 

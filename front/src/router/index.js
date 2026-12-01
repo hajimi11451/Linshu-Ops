@@ -9,6 +9,7 @@ import InfoDetailView from '../views/InfoDetailView.vue'
 import OpsAssistantView from '../views/OpsAssistantView.vue'
 import AutoExecutionView from '../views/AutoExecutionView.vue'
 import AlertSettingsView from '../views/AlertSettingsView.vue'
+import AISettingsView from '../views/AISettingsView.vue'
 
 const router = createRouter({
   history: createWebHashHistory(import.meta.env.BASE_URL),
@@ -71,6 +72,12 @@ const router = createRouter({
           name: 'alert-settings',
           component: AlertSettingsView,
           meta: { title: '通知设置' },
+        },
+        {
+          path: '/ai-settings',
+          name: 'ai-settings',
+          component: AISettingsView,
+          meta: { title: 'AI 模型设置' },
         },
       ],
     },

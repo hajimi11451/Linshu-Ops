@@ -45,6 +45,23 @@ func main() {
 
 	jwtMgr := crypto.NewJWTManager(cfg.JWTSecret, cfg.JWTTTL)
 	ragStore := llm.NewRAGStore(cfg.RAGFilePath)
+
+	// Load active AI provider from SQLite (auto-seeding from .env on first upgrade)
+	if activeAI, err := st.EnsureDefaultAIProvider(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMAgentModel); err == nil && activeAI != nil {
+		cfg.LLMBaseURL = activeAI.BaseURL
+		if activeAI.APIKey != "" {
+			cfg.LLMAPIKey = activeAI.APIKey
+		}
+		if activeAI.Model != "" {
+			cfg.LLMModel = activeAI.Model
+		}
+		if activeAI.AgentModel != "" {
+			cfg.LLMAgentModel = activeAI.AgentModel
+		} else {
+			cfg.LLMAgentModel = cfg.LLMModel
+		}
+	}
+
 	llmClient := llm.NewClient(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMAgentModel, cfg.LLMTimeout, ragStore)
 
 	monSvc := monitor.NewService(st, cfg.MonitorInterval, cfg.MonitorConcurrency, cfg.MonitorHistoryPoints)

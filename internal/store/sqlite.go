@@ -132,7 +132,10 @@ CREATE INDEX IF NOT EXISTS idx_process_user_time ON user_processes(user_id, proc
 	if err := s.migrateSessions(); err != nil {
 		return err
 	}
-	return s.migrateAliases()
+	if err := s.migrateAliases(); err != nil {
+		return err
+	}
+	return s.migrateAIProviders()
 }
 
 func formatTime(t time.Time) string {

@@ -152,6 +152,14 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("POST /api/alert/contact", s.requireAuth(http.HandlerFunc(s.handleSaveAlertContact)))
 	s.mux.Handle("POST /api/alert/test", s.requireAuth(http.HandlerFunc(s.handleSendAlertTest)))
 
+	// AI provider & model settings (runtime hot-reload)
+	s.mux.Handle("GET /api/settings/ai", s.requireAuth(http.HandlerFunc(s.handleGetAISettings)))
+	s.mux.Handle("POST /api/settings/ai/providers", s.requireAuth(http.HandlerFunc(s.handleSaveAIProvider)))
+	s.mux.Handle("POST /api/settings/ai/providers/{id}/activate", s.requireAuth(http.HandlerFunc(s.handleActivateAIProvider)))
+	s.mux.Handle("DELETE /api/settings/ai/providers/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteAIProvider)))
+	s.mux.Handle("POST /api/settings/ai/test", s.requireAuth(http.HandlerFunc(s.handleTestAIProvider)))
+	s.mux.Handle("POST /api/settings/ai/models", s.requireAuth(http.HandlerFunc(s.handleFetchAIModels)))
+
 	// WebSocket for Ops Assistant (authenticates via JWT cookie on upgrade)
 	s.mux.HandleFunc("/ws/server/connect", s.handleOpsWebSocket)
 

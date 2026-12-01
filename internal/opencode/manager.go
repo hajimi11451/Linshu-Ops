@@ -91,6 +91,22 @@ func (m *Manager) ServerPassword() string { return m.serverPassword }
 func (m *Manager) BaseURL() string        { return fmt.Sprintf("http://127.0.0.1:%d", m.cfg.OpenCodePort) }
 func (m *Manager) Available() bool        { return m.cfg.OpenCodeEnabled && m.binaryPath != "" }
 
+// UpdateLLMConfig updates the LLM endpoint/key/model used by OpenCode and recycles an idle daemon
+// so the next on-demand OpenCode run immediately picks up the newly selected AI provider.
+func (m *Manager) UpdateLLMConfig(baseURL, apiKey, agentModel string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cfg.LLMBaseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	m.cfg.LLMAPIKey = strings.TrimSpace(apiKey)
+	if strings.TrimSpace(agentModel) != "" {
+		m.cfg.LLMAgentModel = strings.TrimSpace(agentModel)
+	}
+	if m.cmd != nil && m.pid > 0 && m.activeRuns == 0 {
+		slog.Info("recycling idle opencode serve to apply updated AI provider")
+		m.stopLocked()
+	}
+}
+
 // StartReaper runs background idle-reclaim and RSS-watchdog ticks until ctx is canceled.
 func (m *Manager) StartReaper(ctx context.Context) {
 	go func() {
@@ -252,18 +268,20 @@ func (m *Manager) writeConfigFiles() error {
 		}
 	}
 
-	modelID := m.cfg.LLMAgentModel
+	modelID := strings.TrimSpace(m.cfg.LLMAgentModel)
+	if modelID == "" {
+		modelID = strings.TrimSpace(m.cfg.LLMModel)
+	}
 	if modelID == "" {
 		modelID = "deepseek-flash"
 	}
-	if !strings.Contains(modelID, "/") {
-		modelID = "deepseek/" + modelID
-	}
+
+	baseURL := strings.TrimRight(strings.TrimSpace(m.cfg.LLMBaseURL), "/")
+	isOfficialDeepSeek := baseURL == "" || strings.Contains(strings.ToLower(baseURL), "api.deepseek.com")
 
 	mcpURL := fmt.Sprintf("http://127.0.0.1:%d/internal/mcp", m.cfg.ServerPort)
 	cfgDoc := map[string]any{
-		"model": modelID,
-		"lsp":   false,
+		"lsp": false,
 		"mcp": map[string]any{
 			"servers": map[string]any{
 				"linshu_ops": map[string]any{
@@ -282,6 +300,30 @@ func (m *Manager) writeConfigFiles() error {
 			"edit":               "deny",
 			"write":              "deny",
 		},
+	}
+
+	if isOfficialDeepSeek {
+		if !strings.Contains(modelID, "/") {
+			modelID = "deepseek/" + modelID
+		}
+		cfgDoc["model"] = modelID
+	} else {
+		rawModel := strings.TrimPrefix(modelID, "custom/")
+		compatURL := strings.TrimSuffix(baseURL, "/chat/completions")
+		cfgDoc["model"] = "custom/" + rawModel
+		cfgDoc["provider"] = map[string]any{
+			"custom": map[string]any{
+				"npm":  "@ai-sdk/openai-compatible",
+				"name": "Linshu Custom Provider",
+				"options": map[string]any{
+					"baseURL": compatURL,
+					"apiKey":  m.cfg.LLMAPIKey,
+				},
+				"models": map[string]any{
+					rawModel: map[string]any{"name": rawModel},
+				},
+			},
+		}
 	}
 
 	b, err := json.MarshalIndent(cfgDoc, "", "  ")

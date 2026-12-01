@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -43,7 +45,9 @@ type LogAnalysis struct {
 }
 
 // Client calls DeepSeek Official API (v4.1 deepseek-flash / deepseek-v4-pro) or any OpenAI-compatible endpoint.
+// Supports thread-safe hot-reloading of BaseURL / APIKey / Model from the WebUI settings page.
 type Client struct {
+	mu         sync.RWMutex
 	baseURL    string
 	apiKey     string
 	model      string
@@ -56,46 +60,74 @@ func NewClient(baseURL, apiKey, model, agentModel string, timeout time.Duration,
 	if timeout <= 0 {
 		timeout = 90 * time.Second
 	}
-	if strings.TrimSpace(baseURL) == "" {
-		baseURL = "https://api.deepseek.com"
-	}
-	if strings.TrimSpace(model) == "" {
-		model = "deepseek-flash"
-	}
-	if strings.TrimSpace(agentModel) == "" {
-		agentModel = model
-	}
-	return &Client{
-		baseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		apiKey:     strings.TrimSpace(apiKey),
-		model:      strings.TrimSpace(model),
-		agentModel: strings.TrimSpace(agentModel),
+	c := &Client{
 		httpClient: &http.Client{Timeout: timeout},
 		rag:        rag,
 	}
+	c.UpdateConfig(baseURL, apiKey, model, agentModel)
+	return c
+}
+
+// UpdateConfig atomically swaps the active AI endpoint & models at runtime (zero restart required).
+func (c *Client) UpdateConfig(baseURL, apiKey, model, agentModel string) {
+	bu := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if bu == "" {
+		bu = "https://api.deepseek.com"
+	}
+	m := strings.TrimSpace(model)
+	if m == "" {
+		m = "deepseek-flash"
+	}
+	am := strings.TrimSpace(agentModel)
+	if am == "" {
+		am = m
+	}
+	c.mu.Lock()
+	c.baseURL = bu
+	c.apiKey = strings.TrimSpace(apiKey)
+	c.model = m
+	c.agentModel = am
+	c.mu.Unlock()
+}
+
+func (c *Client) snapshot() (baseURL, apiKey, model, agentModel string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.baseURL, c.apiKey, c.model, c.agentModel
 }
 
 func (c *Client) Configured() bool {
-	return c.apiKey != "" && !strings.HasPrefix(c.apiKey, "sk-your-")
+	_, apiKey, _, _ := c.snapshot()
+	return apiKey != "" && !strings.HasPrefix(apiKey, "sk-your-")
 }
 
 func (c *Client) ModelName() string {
-	return c.model
+	_, _, model, _ := c.snapshot()
+	return model
 }
 
 func (c *Client) AgentModelName() string {
-	return c.agentModel
+	_, _, _, agentModel := c.snapshot()
+	return agentModel
 }
 
 func (c *Client) BaseURL() string {
-	return c.baseURL
+	baseURL, _, _, _ := c.snapshot()
+	return baseURL
 }
 
-func (c *Client) completionsURL() string {
-	if strings.HasSuffix(c.baseURL, "/chat/completions") {
-		return c.baseURL
+func buildCompletionsURL(baseURL string) string {
+	bu := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if strings.HasSuffix(bu, "/chat/completions") {
+		return bu
 	}
-	return c.baseURL + "/chat/completions"
+	return bu + "/chat/completions"
+}
+
+func buildModelsURL(baseURL string) string {
+	bu := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	bu = strings.TrimSuffix(bu, "/chat/completions")
+	return bu + "/models"
 }
 
 type chatCompletionReq struct {
@@ -120,13 +152,77 @@ type chatCompletionResp struct {
 
 // Complete sends a chat completion request with automatic retry on transient failures.
 func (c *Client) Complete(ctx context.Context, model string, messages []Message, tools []map[string]any, jsonMode bool) (Message, error) {
-	if !c.Configured() {
-		return Message{}, errors.New("未配置 DeepSeek API Key（请在 .env 中设置 LLM_API_KEY）")
+	baseURL, apiKey, defaultModel, _ := c.snapshot()
+	if apiKey == "" || strings.HasPrefix(apiKey, "sk-your-") {
+		return Message{}, errors.New("未配置 AI API Key（请前往「AI 模型设置」页面配置 AI 源与密钥）")
 	}
 	if strings.TrimSpace(model) == "" {
-		model = c.model
+		model = defaultModel
 	}
+	return c.completeWithEndpoint(ctx, baseURL, apiKey, model, messages, tools, jsonMode)
+}
 
+// TestConnection verifies an arbitrary OpenAI-compatible endpoint & model with a minimal prompt.
+func (c *Client) TestConnection(ctx context.Context, baseURL, apiKey, model string) (string, int64, error) {
+	if strings.TrimSpace(baseURL) == "" || strings.TrimSpace(apiKey) == "" || strings.TrimSpace(model) == "" {
+		return "", 0, errors.New("请填写完整的 Base URL、API Key 和模型名称")
+	}
+	testCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	start := time.Now()
+	msg, err := c.completeWithEndpoint(testCtx, baseURL, apiKey, model, []Message{
+		{Role: "user", Content: "Reply with OK only."},
+	}, nil, false)
+	elapsed := time.Since(start).Milliseconds()
+	if err != nil {
+		return "", elapsed, err
+	}
+	return strings.TrimSpace(msg.Content), elapsed, nil
+}
+
+// FetchModels queries GET <baseURL>/models on an OpenAI-compatible provider and returns sorted model IDs.
+func (c *Client) FetchModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
+	if strings.TrimSpace(baseURL) == "" || strings.TrimSpace(apiKey) == "" {
+		return nil, errors.New("请先填写 Base URL 与 API Key")
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, buildModelsURL(baseURL), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("拉取模型列表失败: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("拉取模型失败 (HTTP %d): %s", resp.StatusCode, truncate(string(body), 200))
+	}
+	var parsed struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("解析模型列表失败: %w", err)
+	}
+	seen := make(map[string]bool, len(parsed.Data))
+	models := make([]string, 0, len(parsed.Data))
+	for _, item := range parsed.Data {
+		id := strings.TrimSpace(item.ID)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			models = append(models, id)
+		}
+	}
+	sort.Strings(models)
+	return models, nil
+}
+
+func (c *Client) completeWithEndpoint(ctx context.Context, baseURL, apiKey, model string, messages []Message, tools []map[string]any, jsonMode bool) (Message, error) {
 	temp := 0.2
 	reqBody := chatCompletionReq{
 		Model:       model,
@@ -134,7 +230,7 @@ func (c *Client) Complete(ctx context.Context, model string, messages []Message,
 		Tools:       tools,
 		Temperature: &temp,
 	}
-	if strings.Contains(strings.ToLower(c.baseURL), "deepseek.com") && strings.HasPrefix(strings.ToLower(model), "deepseek-") {
+	if strings.Contains(strings.ToLower(baseURL), "deepseek.com") && strings.HasPrefix(strings.ToLower(model), "deepseek-") {
 		reqBody.ReasoningEffort = "low"
 	}
 	if jsonMode {
@@ -146,6 +242,7 @@ func (c *Client) Complete(ctx context.Context, model string, messages []Message,
 		return Message{}, err
 	}
 
+	endpointURL := buildCompletionsURL(baseURL)
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		if ctx.Err() != nil {
@@ -159,11 +256,11 @@ func (c *Client) Complete(ctx context.Context, model string, messages []Message,
 			}
 		}
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.completionsURL(), bytes.NewReader(payload))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(payload))
 		if err != nil {
 			return Message{}, err
 		}
-		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
 		req.Header.Set("Content-Type", "application/json")
 
 		resp, err := c.httpClient.Do(req)
@@ -175,7 +272,7 @@ func (c *Client) Complete(ctx context.Context, model string, messages []Message,
 		_ = resp.Body.Close()
 
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return Message{}, fmt.Errorf("DeepSeek API 鉴权失败 (HTTP %d)，请检查 LLM_API_KEY", resp.StatusCode)
+			return Message{}, fmt.Errorf("AI API 鉴权失败 (HTTP %d)，请检查 API Key", resp.StatusCode)
 		}
 		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
 			lastErr = fmt.Errorf("LLM 服务端暂时不可用 (HTTP %d): %s", resp.StatusCode, truncate(string(body), 200))
@@ -209,7 +306,7 @@ func (c *Client) Chat(ctx context.Context, userQuery string) (string, error) {
 			sys += "\n\n运维知识库参考：\n" + kb
 		}
 	}
-	msg, err := c.Complete(ctx, c.model, []Message{
+	msg, err := c.Complete(ctx, c.ModelName(), []Message{
 		{Role: "system", Content: sys},
 		{Role: "user", Content: truncate(userQuery, 12000)},
 	}, nil, false)
@@ -235,7 +332,7 @@ func (c *Client) AnalyzeLog(ctx context.Context, component, logContent string) (
 5. 不要输出 Markdown 代码块或其他多余文本。`
 
 	prompt := fmt.Sprintf("目标组件/项目：%s\n\n日志内容：\n%s", component, truncate(logContent, 14000))
-	msg, err := c.Complete(ctx, c.model, []Message{
+	msg, err := c.Complete(ctx, c.ModelName(), []Message{
 		{Role: "system", Content: sys},
 		{Role: "user", Content: prompt},
 	}, nil, true)
@@ -269,7 +366,7 @@ func (c *Client) ClassifyIntent(ctx context.Context, query string) string {
 规则：
 - 需要查看当前服务器状态、CPU/内存/磁盘、查看进程/端口/容器/日志、排查故障或执行修复动作 -> "execute"
 - 仅询问概念、原理、配置语法或泛化建议 -> "chat"`
-	msg, err := c.Complete(ctx, c.model, []Message{
+	msg, err := c.Complete(ctx, c.ModelName(), []Message{
 		{Role: "system", Content: sys},
 		{Role: "user", Content: truncate(query, 2000)},
 	}, nil, true)

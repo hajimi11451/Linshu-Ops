@@ -82,7 +82,7 @@
           </div>
         </div>
         <div class="rule-list">
-          <div class="rule-item"><span>01</span><div><strong>高危触发</strong><p>仅当服务器离线或 DeepSeek 4.1 判定日志为「高风险」时自动推送。</p></div></div>
+          <div class="rule-item"><span>01</span><div><strong>高危触发</strong><p>仅当服务器离线或日志诊断 AI 判定日志为「高风险」时自动推送。</p></div></div>
           <div class="rule-item"><span>02</span><div><strong>冷却防刷屏</strong><p>同一服务器的同一组件默认 30 分钟冷却期，避免反复告警轰炸。</p></div></div>
           <div class="rule-item"><span>03</span><div><strong>哈希省 Token</strong><p>定时日志扫描若未发现新增日志变化，自动跳过 AI 调用与重复告警。</p></div></div>
         </div>

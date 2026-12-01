@@ -4,11 +4,35 @@
       <div>
         <div class="section-eyebrow">AI Model &amp; Providers</div>
         <h2>AI 模型与源设置</h2>
-        <p>集中管理 DeepSeek 官方、New API / 中转站、Sable、OpenRouter 等 OpenAI 兼容接口，切换后零重启立即对诊断与灵枢助手生效。</p>
+        <p>参考 Chatbox 接入体验：支持 OpenAI 兼容、Anthropic (Claude)、Google Gemini 三种协议，一键拉取 <code>/v1/models</code> 搜索点选，并可把「日志诊断 AI」和「灵枢助手 AI」分别绑定到不同服务商。</p>
       </div>
-      <span class="status-pill" :class="currentState.configured ? 'status-pill--success' : 'status-pill--warning'">
-        {{ currentState.configured ? `已接入 · ${currentState.model || '未选模型'}` : '暂未配置可用 AI 源' }}
+      <span class="status-pill" :class="currentState.diagnosisReady ? 'status-pill--success' : 'status-pill--warning'">
+        {{ currentState.diagnosisReady ? `日志 AI 就绪 · ${currentState.model || '-'}` : '暂未配置日志诊断 AI' }}
       </span>
+    </section>
+
+    <section class="role-assignment-grid" aria-label="当前角色 AI 分配">
+      <article class="role-slot-card role-slot-card--diag">
+        <div class="role-slot-card__head">
+          <span class="role-badge role-badge--diag">日志诊断专用 AI</span>
+          <span class="proto-tag">{{ protocolLabel(currentState.apiType) }}</span>
+        </div>
+        <strong>{{ diagnosisProvider?.name || (currentState.diagnosisReady ? '环境变量默认源' : '未配置') }}</strong>
+        <p class="role-slot-card__model">模型：<code>{{ currentState.model || '未选择' }}</code></p>
+        <p class="role-slot-card__url">{{ currentState.baseUrl || '-' }}</p>
+        <small>负责：后台定时日志巡检、日志抽屉一键 AI 分析、外部 MCP 诊断工具</small>
+      </article>
+
+      <article class="role-slot-card role-slot-card--agent">
+        <div class="role-slot-card__head">
+          <span class="role-badge role-badge--agent">灵枢助手 / OpenCode AI</span>
+          <span class="proto-tag">{{ protocolLabel(currentState.agentApiType) }}</span>
+        </div>
+        <strong>{{ agentProvider?.name || (currentState.configured ? '环境变量默认源' : '未配置') }}</strong>
+        <p class="role-slot-card__model">模型：<code>{{ currentState.agentModel || currentState.model || '未选择' }}</code></p>
+        <p class="role-slot-card__url">{{ currentState.agentBaseUrl || currentState.baseUrl || '-' }}</p>
+        <small>负责：灵枢运维助手多轮排查、意图识别与按需 OpenCode 引擎</small>
+      </article>
     </section>
 
     <div class="ai-body-grid">
@@ -17,10 +41,10 @@
           <div class="section-header">
             <div>
               <div class="section-eyebrow">Saved providers</div>
-              <h3>已保存的 AI 源</h3>
-              <p>共 {{ providers.length }} 个配置源，点击即可毫秒切换当前生效模型。</p>
+              <h3>已保存的 AI 服务商</h3>
+              <p>共 {{ providers.length }} 个源，可单独切换为「日志诊断 AI」或「灵枢助手 AI」，无需重启立即生效。</p>
             </div>
-            <el-button type="primary" plain @click="startCreate">新增 AI 源</el-button>
+            <el-button type="primary" plain @click="startCreate">+ 新增 AI 源</el-button>
           </div>
 
           <div v-if="providers.length" class="provider-list">
@@ -28,22 +52,42 @@
               v-for="item in providers"
               :key="item.id"
               class="provider-card"
-              :class="{ 'is-active': item.isActive, 'is-editing': form.id === item.id }"
+              :class="{ 'is-active': item.isDiagnosisActive || item.isAgentActive, 'is-editing': form.id === item.id }"
             >
               <div class="provider-card__head">
                 <div class="provider-card__title">
                   <strong>{{ item.name }}</strong>
-                  <span v-if="item.isActive" class="status-pill status-pill--success">当前生效</span>
+                  <span class="proto-tag">{{ protocolLabel(item.apiType) }}</span>
+                  <span v-if="item.isDiagnosisActive" class="status-pill status-pill--success">日志诊断</span>
+                  <span v-if="item.isAgentActive" class="status-pill status-pill--info">灵枢助手</span>
                 </div>
                 <div class="provider-card__actions">
                   <el-button
-                    v-if="!item.isActive"
+                    v-if="!item.isDiagnosisActive"
                     type="primary"
                     size="small"
-                    :loading="activatingId === item.id"
-                    @click="handleActivate(item)"
+                    :loading="activatingKey === `${item.id}:diagnosis`"
+                    @click="handleActivate(item, 'diagnosis')"
                   >
-                    切换启用
+                    设为日志 AI
+                  </el-button>
+                  <el-button
+                    v-if="!item.isAgentActive"
+                    size="small"
+                    plain
+                    type="success"
+                    :loading="activatingKey === `${item.id}:agent`"
+                    @click="handleActivate(item, 'agent')"
+                  >
+                    设为助手 AI
+                  </el-button>
+                  <el-button
+                    v-if="!(item.isDiagnosisActive && item.isAgentActive)"
+                    size="small"
+                    :loading="activatingKey === `${item.id}:all`"
+                    @click="handleActivate(item, 'all')"
+                  >
+                    全部用此源
                   </el-button>
                   <el-button size="small" :loading="testingId === item.id" @click="handleQuickTest(item)">
                     测试
@@ -68,7 +112,7 @@
                   <code>{{ item.baseUrl }}</code>
                 </span>
                 <span>
-                  <small>默认 / 诊断模型</small>
+                  <small>日志诊断模型</small>
                   <code>{{ item.model }}</code>
                 </span>
                 <span>
@@ -84,7 +128,7 @@
           </div>
 
           <div v-else class="empty-provider-tip soft-panel">
-            还没有保存的 AI 源，请在下方选择快捷预设或填写任意 OpenAI 兼容地址。
+            还没有保存的 AI 源，请在下方选择快捷预设或填写任意 API 地址。
           </div>
         </section>
 
@@ -93,7 +137,7 @@
             <div>
               <div class="section-eyebrow">{{ form.id ? 'Edit provider' : 'Add provider' }}</div>
               <h3>{{ form.id ? `编辑 AI 源：${form.name || ''}` : '新增 AI 源配置' }}</h3>
-              <p>选择常用快捷预设可自动填充 Base URL 与推荐模型，仅需粘贴 API Key。</p>
+              <p>点选预设自动填充地址与协议；填好 Key 后点击「从接口获取模型」即可直接搜索点选，不用手敲模型名。</p>
             </div>
             <el-button v-if="form.id" link @click="startCreate">切回新增</el-button>
           </div>
@@ -113,49 +157,112 @@
           <el-form label-position="top" @submit.prevent>
             <div class="ai-form-grid">
               <el-form-item label="源名称">
-                <el-input v-model="form.name" clearable placeholder="例如：DeepSeek 官方 / 微光 API" />
+                <el-input v-model="form.name" clearable placeholder="例如：微光 API / DeepSeek 官方 / Gemini" />
               </el-form-item>
 
-              <el-form-item label="API Base URL（OpenAI 兼容地址）">
-                <el-input v-model="form.baseUrl" clearable placeholder="https://api.deepseek.com 或 https://xxx/v1" />
+              <el-form-item label="API 协议格式">
+                <el-radio-group v-model="form.apiType" class="proto-radio">
+                  <el-radio-button value="openai">OpenAI 兼容</el-radio-button>
+                  <el-radio-button value="anthropic">Claude 原生</el-radio-button>
+                  <el-radio-button value="gemini">Gemini 原生</el-radio-button>
+                </el-radio-group>
               </el-form-item>
 
-              <el-form-item class="ai-form-grid__wide" label="API Key">
+              <el-form-item class="ai-form-grid__wide" label="API Base URL（域名即可，自动补全 /v1；末尾加 # 可强制原样路径）">
                 <el-input
-                  v-model="form.apiKey"
-                  type="password"
-                  show-password
+                  v-model="form.baseUrl"
                   clearable
-                  autocomplete="new-password"
-                  :placeholder="form.id && form.hasApiKey ? `已保存密钥 ${form.apiKeyMasked}，留空则保持不变` : 'sk-...'"
+                  placeholder="例如：https://api.lumeosapi.com/v1 或 https://api.deepseek.com"
                 />
-              </el-form-item>
-
-              <el-form-item label="默认模型（日志诊断 / 常规对话）">
-                <div class="model-field-row">
-                  <el-select
-                    v-model="form.model"
-                    filterable
-                    allow-create
-                    default-first-option
-                    clearable
-                    placeholder="选择或直接输入模型名"
-                    style="flex: 1"
-                  >
-                    <el-option v-for="m in modelChoices" :key="m" :label="m" :value="m" />
-                  </el-select>
-                  <el-button :loading="fetchingModels" @click="handleFetchModels">拉取模型</el-button>
+                <div class="url-preview">
+                  <span>实际请求地址：</span>
+                  <code>{{ previewRequestUrl }}</code>
                 </div>
               </el-form-item>
 
-              <el-form-item label="灵枢助手模型（可选，留空同默认模型）">
+              <el-form-item class="ai-form-grid__wide" label="API Key">
+                <div class="key-fetch-row">
+                  <el-input
+                    v-model="form.apiKey"
+                    type="password"
+                    show-password
+                    clearable
+                    autocomplete="new-password"
+                    style="flex: 1"
+                    :placeholder="form.id && form.hasApiKey ? `已加密保存 ${form.apiKeyMasked}，留空保持不变` : '粘贴 API Key（sk-... / AIza...）'"
+                  />
+                  <el-button type="primary" plain :loading="fetchingModels" @click="handleFetchModels">
+                    从接口获取模型 (/models)
+                  </el-button>
+                </div>
+              </el-form-item>
+
+              <div v-if="remoteModels.length" class="model-picker-panel ai-form-grid__wide">
+                <div class="model-picker-panel__head">
+                  <div>
+                    <strong>已从接口拉取 {{ remoteModels.length }} 个可用模型</strong>
+                    <small>点模型名设为「日志诊断模型」，点右侧「+助手」设为「灵枢助手模型」</small>
+                  </div>
+                  <el-input
+                    v-model="modelSearch"
+                    size="small"
+                    clearable
+                    placeholder="搜索模型（如 flash / deepseek / claude / gemini）"
+                    style="width: 260px"
+                  />
+                </div>
+                <div class="model-picker-list custom-scrollbar">
+                  <div
+                    v-for="m in filteredRemoteModels"
+                    :key="m"
+                    class="model-chip-row"
+                    :class="{ 'is-diag-picked': form.model === m, 'is-agent-picked': form.agentModel === m }"
+                  >
+                    <button type="button" class="model-chip-main" @click="pickDiagnosisModel(m)">
+                      <span v-if="form.model === m" class="picked-check">✓</span>
+                      <code>{{ m }}</code>
+                    </button>
+                    <button
+                      type="button"
+                      class="model-chip-sub"
+                      :class="{ 'is-selected': form.agentModel === m }"
+                      @click="pickAgentModel(m)"
+                    >
+                      {{ form.agentModel === m ? '助手 ✓' : '+助手' }}
+                    </button>
+                  </div>
+                  <div v-if="!filteredRemoteModels.length" class="model-picker-empty">
+                    没有匹配「{{ modelSearch }}」的模型
+                  </div>
+                </div>
+                <div v-if="filteredRemoteModelsTotal > modelDisplayLimit" class="model-picker-more">
+                  当前显示前 {{ modelDisplayLimit }} / {{ filteredRemoteModelsTotal }} 个匹配模型，可输入关键词筛选或
+                  <el-button link type="primary" size="small" @click="modelDisplayLimit += 100">展开更多</el-button>
+                </div>
+              </div>
+
+              <el-form-item label="日志诊断模型（必选，可搜索下拉或手输）">
+                <el-select
+                  v-model="form.model"
+                  filterable
+                  allow-create
+                  default-first-option
+                  clearable
+                  placeholder="点上方「获取模型」选择，或直接输入模型名"
+                  style="width: 100%"
+                >
+                  <el-option v-for="m in modelChoices" :key="m" :label="m" :value="m" />
+                </el-select>
+              </el-form-item>
+
+              <el-form-item label="灵枢助手模型（可选，留空同日志诊断模型）">
                 <el-select
                   v-model="form.agentModel"
                   filterable
                   allow-create
                   default-first-option
                   clearable
-                  placeholder="留空则跟随默认模型"
+                  placeholder="留空则跟随日志诊断模型"
                   style="width: 100%"
                 >
                   <el-option v-for="m in modelChoices" :key="m" :label="m" :value="m" />
@@ -164,11 +271,14 @@
             </div>
 
             <div class="form-actions">
-              <el-button type="primary" :loading="saving" @click="handleSave(true)">
-                保存并立即启用
+              <el-button type="primary" :loading="saving" @click="handleSave('diagnosis')">
+                保存并设为日志 AI
               </el-button>
-              <el-button :loading="saving" @click="handleSave(false)">
-                仅保存配置
+              <el-button type="success" plain :loading="saving" @click="handleSave('all')">
+                保存并全局启用
+              </el-button>
+              <el-button :loading="saving" @click="handleSave('none')">
+                仅保存
               </el-button>
               <el-button :loading="testingForm" @click="handleTestForm">
                 测试连通性
@@ -180,7 +290,7 @@
             <div class="delivery-icon" :class="testStatusTone">✦</div>
             <div>
               <span>最近一次连通性测试</span>
-              <strong>{{ lastTestMessage || '可先点击「测试连通性」确认 Key 与模型可用，再保存切换。' }}</strong>
+              <strong>{{ lastTestMessage || '建议先点击「从接口获取模型」选好模型，再点「测试连通性」验证通过。' }}</strong>
             </div>
           </div>
         </section>
@@ -189,41 +299,39 @@
       <aside class="section-card ai-side-panel">
         <div class="section-header">
           <div>
-            <div class="section-eyebrow">Active runtime</div>
-            <h3>当前生效状态</h3>
-            <p>热切换机制说明与安全保障。</p>
+            <div class="section-eyebrow">Compatibility &amp; tips</div>
+            <h3>Chatbox 同款兼容能力</h3>
+            <p>适配各类官方源与中转站。</p>
           </div>
-        </div>
-
-        <div class="saved-contact">
-          <span>正在使用的 AI 源</span>
-          <strong>{{ activeProvider?.name || (currentState.configured ? '环境变量默认源' : '未配置') }}</strong>
-          <small class="mono-line">{{ currentState.baseUrl || '-' }}</small>
-          <small class="mono-line">
-            诊断：{{ currentState.model || '-' }} · 助手：{{ currentState.agentModel || currentState.model || '-' }}
-          </small>
         </div>
 
         <div class="rule-list">
           <div class="rule-item">
             <span>01</span>
             <div>
-              <strong>密钥加密存储</strong>
-              <p>所有 API Key 均经 AES-256-GCM 加密后存于本地 SQLite，界面仅展示脱敏前后缀，编辑其他项时留空自动保留原密钥。</p>
+              <strong>日志与助手独立切源</strong>
+              <p>日志巡检可以单独绑到便宜/免费模型（如 Flash / 中转站），灵枢助手继续用强模型，互不干扰。</p>
             </div>
           </div>
           <div class="rule-item">
             <span>02</span>
             <div>
-              <strong>全链路热生效</strong>
-              <p>切换后无需重启服务，立即同步到「定时日志巡检」「手动 AI 分析」「灵枢原生助手」以及「按需 OpenCode 引擎」。</p>
+              <strong>一键拉取 `/v1/models`</strong>
+              <p>兼容 OpenAI <code>/v1/models</code>、Claude <code>/v1/models</code>、Gemini <code>/v1beta/models</code>，搜索点选免手打。</p>
             </div>
           </div>
           <div class="rule-item">
             <span>03</span>
             <div>
-              <strong>兼容任意中转站</strong>
-              <p>标准 OpenAI `/v1/chat/completions` 接口均可直接接入，支持分开指定「轻量诊断模型」和「高阶助手模型」以节省 Token。</p>
+              <strong>中转站 JSON 容错</strong>
+              <p>若中转站不支持 <code>json_object</code> 返回 400，日志诊断引擎会自动去掉该参数重试并提取结构化结果。</p>
+            </div>
+          </div>
+          <div class="rule-item">
+            <span>04</span>
+            <div>
+              <strong>密钥加密与防踩坑</strong>
+              <p>所有 API Key 经 AES-256-GCM 加密存库；Base URL 自动补全 <code>/v1</code>（末尾加 <code>#</code> 可原样直连）。</p>
             </div>
           </div>
         </div>
@@ -245,21 +353,23 @@ import {
 } from '../api/aiSettings'
 
 const presets = [
-  { key: 'deepseek', name: 'DeepSeek 官方', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', agentModel: 'deepseek-flash' },
-  { key: 'lumeos', name: '微光 API', baseUrl: 'https://api.lumeosapi.com/v1', model: 'deepseek-chat', agentModel: '' },
-  { key: 'sable', name: 'Sable API', baseUrl: 'https://sableapi.com/v1', model: 'deepseek-v4.1-flash', agentModel: '' },
-  { key: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat', agentModel: '' },
-  { key: 'siliconflow', name: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', agentModel: '' },
-  { key: 'openai', name: 'OpenAI 兼容', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', agentModel: '' },
+  { key: 'deepseek', name: 'DeepSeek 官方', apiType: 'openai', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', agentModel: 'deepseek-flash' },
+  { key: 'lumeos', name: '微光 API (New API)', apiType: 'openai', baseUrl: 'https://api.lumeosapi.com/v1', model: '', agentModel: '' },
+  { key: 'sable', name: 'Sable API', apiType: 'openai', baseUrl: 'https://sableapi.com/v1', model: 'deepseek-v4.1-flash', agentModel: '' },
+  { key: 'anthropic', name: 'Claude (Anthropic)', apiType: 'anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-20250514', agentModel: '' },
+  { key: 'gemini', name: 'Google Gemini', apiType: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-2.5-flash', agentModel: '' },
+  { key: 'openrouter', name: 'OpenRouter', apiType: 'openai', baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat', agentModel: '' },
+  { key: 'siliconflow', name: '硅基流动', apiType: 'openai', baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3', agentModel: '' },
+  { key: 'ollama', name: 'Ollama 本地', apiType: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', agentModel: '' },
 ]
 
 const defaultSuggestedModels = [
   'deepseek-flash',
   'deepseek-chat',
   'deepseek-reasoner',
+  'gemini-2.5-flash',
   'gpt-4o-mini',
-  'gpt-4.1-mini',
-  'claude-sonnet-4',
+  'claude-sonnet-4-20250514',
 ]
 
 const editorRef = ref(null)
@@ -268,24 +378,31 @@ const saving = ref(false)
 const fetchingModels = ref(false)
 const testingForm = ref(false)
 const testingId = ref(0)
-const activatingId = ref(0)
+const activatingKey = ref('')
 const deletingId = ref(0)
 
 const providers = ref([])
 const remoteModels = ref([])
+const modelSearch = ref('')
+const modelDisplayLimit = ref(60)
 const lastTestMessage = ref('')
 const testStatusTone = ref('')
 
 const currentState = reactive({
   configured: false,
+  diagnosisReady: false,
+  apiType: 'openai',
   baseUrl: '',
   model: '',
+  agentApiType: 'openai',
+  agentBaseUrl: '',
   agentModel: '',
 })
 
 const form = reactive({
   id: 0,
   name: '',
+  apiType: 'openai',
   baseUrl: '',
   apiKey: '',
   apiKeyMasked: '',
@@ -294,7 +411,53 @@ const form = reactive({
   agentModel: '',
 })
 
-const activeProvider = computed(() => providers.value.find(p => p.isActive) || null)
+const diagnosisProvider = computed(() => providers.value.find(p => p.isDiagnosisActive) || null)
+const agentProvider = computed(() => providers.value.find(p => p.isAgentActive) || null)
+
+function protocolLabel(apiType) {
+  const t = String(apiType || 'openai').toLowerCase()
+  if (t === 'anthropic') return 'Claude'
+  if (t === 'gemini') return 'Gemini'
+  return 'OpenAI'
+}
+
+const previewRequestUrl = computed(() => {
+  const raw = String(form.baseUrl || '').trim()
+  if (!raw) return '填写 Base URL 后实时预览最终请求路径'
+  if (raw.endsWith('#')) return raw.slice(0, -1)
+  const bu = raw.replace(/\/+$/, '')
+  if (form.apiType === 'anthropic') {
+    if (bu.endsWith('/messages')) return bu
+    if (bu.endsWith('/v1')) return `${bu}/messages`
+    return `${bu}/v1/messages`
+  }
+  if (form.apiType === 'gemini') {
+    const m = String(form.model || 'gemini-2.5-flash').trim().replace(/^models\//, '')
+    if (bu.includes(':generateContent')) return bu
+    if (bu.endsWith('/v1beta') || bu.endsWith('/v1')) return `${bu}/models/${m}:generateContent`
+    return `${bu}/v1beta/models/${m}:generateContent`
+  }
+  if (bu.endsWith('/chat/completions')) return bu
+  try {
+    const u = new URL(bu)
+    const cleanPath = (u.pathname || '').replace(/\/+$/, '')
+    if (!cleanPath && !u.hostname.toLowerCase().includes('api.deepseek.com')) {
+      return `${bu}/v1/chat/completions`
+    }
+  } catch {
+    // partial URL while typing
+  }
+  return `${bu}/chat/completions`
+})
+
+const allFilteredRemoteModels = computed(() => {
+  const q = String(modelSearch.value || '').trim().toLowerCase()
+  if (!q) return remoteModels.value
+  return remoteModels.value.filter(m => m.toLowerCase().includes(q))
+})
+
+const filteredRemoteModelsTotal = computed(() => allFilteredRemoteModels.value.length)
+const filteredRemoteModels = computed(() => allFilteredRemoteModels.value.slice(0, modelDisplayLimit.value))
 
 const modelChoices = computed(() => {
   const set = new Set([...remoteModels.value, ...defaultSuggestedModels])
@@ -307,6 +470,7 @@ function resetForm() {
   Object.assign(form, {
     id: 0,
     name: '',
+    apiType: 'openai',
     baseUrl: '',
     apiKey: '',
     apiKeyMasked: '',
@@ -315,6 +479,8 @@ function resetForm() {
     agentModel: '',
   })
   remoteModels.value = []
+  modelSearch.value = ''
+  modelDisplayLimit.value = 60
 }
 
 function startCreate() {
@@ -326,6 +492,7 @@ function startEdit(item) {
   Object.assign(form, {
     id: item.id,
     name: item.name || '',
+    apiType: item.apiType || 'openai',
     baseUrl: item.baseUrl || '',
     apiKey: '',
     apiKeyMasked: item.apiKeyMasked || '',
@@ -334,18 +501,31 @@ function startEdit(item) {
     agentModel: item.agentModel || '',
   })
   remoteModels.value = []
+  modelSearch.value = ''
+  modelDisplayLimit.value = 60
   editorRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
 }
 
 function applyPreset(preset) {
-  if (!form.id) {
-    form.name = preset.name
-  } else if (!form.name) {
+  if (!form.id || !form.name) {
     form.name = preset.name
   }
+  form.apiType = preset.apiType || 'openai'
   form.baseUrl = preset.baseUrl
-  form.model = preset.model
-  form.agentModel = preset.agentModel
+  if (preset.model) form.model = preset.model
+  form.agentModel = preset.agentModel || ''
+}
+
+function pickDiagnosisModel(m) {
+  form.model = m
+  ElMessage.success(`已选定日志诊断模型：${m}`)
+}
+
+function pickAgentModel(m) {
+  form.agentModel = form.agentModel === m ? '' : m
+  if (form.agentModel) {
+    ElMessage.success(`已选定灵枢助手模型：${m}`)
+  }
 }
 
 async function loadSettings() {
@@ -354,9 +534,13 @@ async function loadSettings() {
     const data = await getAISettings()
     providers.value = Array.isArray(data?.providers) ? data.providers : []
     currentState.configured = Boolean(data?.current?.configured)
+    currentState.diagnosisReady = Boolean(data?.current?.diagnosisReady ?? data?.current?.configured)
+    currentState.apiType = data?.current?.apiType || 'openai'
     currentState.baseUrl = data?.current?.baseUrl || ''
     currentState.model = data?.current?.model || ''
-    currentState.agentModel = data?.current?.agentModel || ''
+    currentState.agentApiType = data?.current?.agentApiType || currentState.apiType
+    currentState.agentBaseUrl = data?.current?.agentBaseUrl || currentState.baseUrl
+    currentState.agentModel = data?.current?.agentModel || currentState.model
   } catch (error) {
     ElMessage.error(error?.message || '读取 AI 模型设置失败')
   } finally {
@@ -364,9 +548,9 @@ async function loadSettings() {
   }
 }
 
-async function handleSave(activate) {
+async function handleSave(activateRole) {
   if (!form.name.trim() || !form.baseUrl.trim() || !form.model.trim()) {
-    ElMessage.warning('请填写源名称、API Base URL 和默认模型')
+    ElMessage.warning('请填写源名称、API Base URL 和日志诊断模型')
     return
   }
   if (!form.id && !form.apiKey.trim()) {
@@ -378,13 +562,19 @@ async function handleSave(activate) {
     await saveAIProvider({
       id: form.id || 0,
       name: form.name.trim(),
+      apiType: form.apiType || 'openai',
       baseUrl: form.baseUrl.trim(),
       apiKey: form.apiKey.trim(),
       model: form.model.trim(),
       agentModel: form.agentModel.trim(),
-      activate: Boolean(activate),
+      activateRole: activateRole || 'none',
     })
-    ElMessage.success(activate ? 'AI 源已保存并立即生效' : 'AI 源配置已保存')
+    const msgMap = {
+      diagnosis: '已保存并设为「日志诊断 AI」',
+      all: '已保存并全局启用',
+      none: 'AI 源配置已保存',
+    }
+    ElMessage.success(msgMap[activateRole] || '已保存')
     resetForm()
     await loadSettings()
   } catch (error) {
@@ -394,16 +584,17 @@ async function handleSave(activate) {
   }
 }
 
-async function handleActivate(item) {
-  activatingId.value = item.id
+async function handleActivate(item, role) {
+  activatingKey.value = `${item.id}:${role}`
   try {
-    await activateAIProvider(item.id)
-    ElMessage.success(`已切换为：${item.name}（${item.model}）`)
+    await activateAIProvider(item.id, role)
+    const label = role === 'diagnosis' ? '日志诊断 AI' : (role === 'agent' ? '灵枢助手 AI' : '全局 AI 源')
+    ElMessage.success(`已将${label}切换为：${item.name}（${role === 'agent' ? (item.agentModel || item.model) : item.model}）`)
     await loadSettings()
   } catch (error) {
     ElMessage.error(error?.message || '切换失败')
   } finally {
-    activatingId.value = 0
+    activatingKey.value = ''
   }
 }
 
@@ -436,12 +627,18 @@ async function handleFetchModels() {
   try {
     const data = await fetchAIModels({
       providerId: form.id || 0,
+      apiType: form.apiType || 'openai',
       baseUrl: form.baseUrl.trim(),
       apiKey: form.apiKey.trim(),
     })
     const list = Array.isArray(data?.models) ? data.models : []
     remoteModels.value = list
-    ElMessage.success(`成功拉取 ${list.length} 个可用模型`)
+    modelSearch.value = ''
+    modelDisplayLimit.value = 60
+    if (!form.model && list.length > 0) {
+      form.model = list[0]
+    }
+    ElMessage.success(`成功拉取 ${list.length} 个可用模型，可在下方直接搜索点选`)
   } catch (error) {
     ElMessage.error(error?.message || '拉取模型列表失败')
   } finally {
@@ -451,23 +648,24 @@ async function handleFetchModels() {
 
 async function handleTestForm() {
   if (!form.baseUrl.trim() || !form.model.trim()) {
-    ElMessage.warning('请填写 Base URL 和默认模型后再测试')
+    ElMessage.warning('请填写 Base URL 和日志诊断模型后再测试')
     return
   }
   testingForm.value = true
   try {
     const res = await testAIProvider({
       providerId: form.id || 0,
+      apiType: form.apiType || 'openai',
       baseUrl: form.baseUrl.trim(),
       apiKey: form.apiKey.trim(),
       model: form.model.trim(),
     })
     testStatusTone.value = 'is-ok'
-    lastTestMessage.value = `测试成功（${res?.model || form.model}，耗时 ${res?.latencyMs ?? '-'} ms，回复：${res?.reply || 'OK'}）`
+    lastTestMessage.value = `测试成功（${protocolLabel(res?.apiType)} · ${res?.model || form.model}，耗时 ${res?.latencyMs ?? '-'} ms，回复：${res?.reply || 'OK'}）`
     ElMessage.success(lastTestMessage.value)
   } catch (error) {
     testStatusTone.value = 'is-err'
-    lastTestMessage.value = `测试失败：${error?.message || '请检查地址、密钥或模型名'}`
+    lastTestMessage.value = `测试失败：${error?.message || '请检查地址、协议、密钥或模型名'}`
     ElMessage.error(lastTestMessage.value)
   } finally {
     testingForm.value = false
@@ -479,7 +677,7 @@ async function handleQuickTest(item) {
   try {
     const res = await testAIProvider({ providerId: item.id })
     testStatusTone.value = 'is-ok'
-    lastTestMessage.value = `[${item.name}] 连通正常（${res?.model || item.model}，耗时 ${res?.latencyMs ?? '-'} ms，回复：${res?.reply || 'OK'}）`
+    lastTestMessage.value = `[${item.name}] 连通正常（${protocolLabel(item.apiType)} · ${res?.model || item.model}，耗时 ${res?.latencyMs ?? '-'} ms，回复：${res?.reply || 'OK'}）`
     ElMessage.success(lastTestMessage.value)
   } catch (error) {
     testStatusTone.value = 'is-err'
@@ -505,9 +703,106 @@ onMounted(() => {
   background: linear-gradient(135deg, #fffdf6 0%, #e9f8f4 100%);
 }
 
+.role-assignment-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.role-slot-card {
+  display: grid;
+  gap: 0.35rem;
+  padding: 1.1rem 1.2rem;
+  border: 1px solid var(--color-ui-border, #e2d7be);
+  border-radius: 20px;
+  background: #fffdf7;
+  box-shadow: 0 10px 24px -22px rgba(79, 59, 43, 0.32);
+}
+
+.role-slot-card--diag {
+  border-color: #b7e8df;
+  background: linear-gradient(135deg, #fffef9 0%, #eefaf7 100%);
+}
+
+.role-slot-card--agent {
+  border-color: #ecdcb6;
+  background: linear-gradient(135deg, #fffef9 0%, #fbf5e6 100%);
+}
+
+.role-slot-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.role-badge--diag {
+  background: #d8f5ee;
+  color: #0e7c71;
+}
+
+.role-badge--agent {
+  background: #faeec9;
+  color: #9b6c07;
+}
+
+.proto-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.16rem 0.5rem;
+  border: 1px solid #dfd3ba;
+  border-radius: 999px;
+  background: #f5efe1;
+  color: #725d42;
+  font-size: 0.68rem;
+  font-weight: 800;
+}
+
+.role-slot-card strong {
+  margin-top: 0.15rem;
+  color: var(--color-ui-text, #4f3b2b);
+  font-size: 1.02rem;
+  font-weight: 800;
+}
+
+.role-slot-card__model,
+.role-slot-card__url {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--color-ui-text, #4f3b2b);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.role-slot-card__model code,
+.role-slot-card__url {
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+}
+
+.role-slot-card__url {
+  color: var(--color-ui-subtext, #8f806d);
+  font-size: 0.72rem;
+}
+
+.role-slot-card small {
+  margin-top: 0.2rem;
+  color: var(--color-ui-subtext, #8f806d);
+  font-size: 0.72rem;
+}
+
 .ai-body-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(19rem, 0.65fr);
+  grid-template-columns: minmax(0, 1.38fr) minmax(18rem, 0.62fr);
   gap: 1.25rem;
   align-items: start;
 }
@@ -537,8 +832,8 @@ onMounted(() => {
 
 .provider-card.is-active {
   border-color: var(--app-primary, #19bfae);
-  background: linear-gradient(135deg, #fffef9 0%, #f0faf7 100%);
-  box-shadow: 0 0 0 3px rgba(25, 191, 174, 0.11);
+  background: linear-gradient(135deg, #fffef9 0%, #f1faf7 100%);
+  box-shadow: 0 0 0 3px rgba(25, 191, 174, 0.1);
 }
 
 .provider-card.is-editing {
@@ -555,8 +850,9 @@ onMounted(() => {
 
 .provider-card__title {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.55rem;
+  gap: 0.45rem;
   min-width: 0;
 }
 
@@ -610,18 +906,18 @@ onMounted(() => {
 .preset-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.45rem;
   margin-bottom: 1rem;
 }
 
 .preset-chip {
   appearance: none;
-  padding: 0.38rem 0.78rem;
+  padding: 0.36rem 0.75rem;
   border: 1px solid var(--color-ui-border, #dfd3ba);
   border-radius: 999px;
   background: #f7f2e5;
   color: var(--color-ui-text, #4f3b2b);
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   font-weight: 700;
   cursor: pointer;
   transition: all 150ms ease;
@@ -643,16 +939,137 @@ onMounted(() => {
   grid-column: 1 / -1;
 }
 
-.model-field-row {
+.url-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+  margin-top: 0.35rem;
+  color: var(--color-ui-subtext, #8f806d);
+  font-size: 0.73rem;
+}
+
+.url-preview code {
+  color: #108479;
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  word-break: break-all;
+}
+
+.key-fetch-row {
   display: flex;
   width: 100%;
-  gap: 0.5rem;
+  gap: 0.55rem;
+}
+
+.model-picker-panel {
+  margin-bottom: 1rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid #ccebe5;
+  border-radius: 16px;
+  background: #f6fcfb;
+}
+
+.model-picker-panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-bottom: 0.7rem;
+}
+
+.model-picker-panel__head strong {
+  display: block;
+  color: var(--color-ui-text, #4f3b2b);
+  font-size: 0.84rem;
+}
+
+.model-picker-panel__head small {
+  color: var(--color-ui-subtext, #8f806d);
+  font-size: 0.71rem;
+}
+
+.model-picker-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 0.45rem;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+}
+
+.model-chip-row {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.28rem 0.4rem 0.28rem 0.55rem;
+  border: 1px solid #dfd3ba;
+  border-radius: 11px;
+  background: #fffdf7;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.model-chip-row.is-diag-picked {
+  border-color: var(--app-primary, #19bfae);
+  background: #e5f8f4;
+}
+
+.model-chip-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-ui-text, #4f3b2b);
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-chip-main code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 0.74rem;
+}
+
+.picked-check {
+  color: #0e8d80;
+  font-weight: 900;
+}
+
+.model-chip-sub {
+  flex: 0 0 auto;
+  padding: 0.15rem 0.42rem;
+  border: 1px solid #dfd3ba;
+  border-radius: 7px;
+  background: #f5efe1;
+  color: #725d42;
+  font-size: 0.66rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.model-chip-sub.is-selected {
+  border-color: #d9a938;
+  background: #fef3d4;
+  color: #9b6c07;
+}
+
+.model-picker-empty,
+.model-picker-more {
+  margin-top: 0.55rem;
+  color: var(--color-ui-subtext, #8f806d);
+  font-size: 0.73rem;
 }
 
 .form-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.65rem;
+  gap: 0.6rem;
   margin-top: 0.25rem;
 }
 
@@ -699,33 +1116,6 @@ onMounted(() => {
   overflow-wrap: anywhere;
 }
 
-.saved-contact {
-  display: grid;
-  gap: 0.28rem;
-  margin-bottom: 1rem;
-  padding: 0.95rem 1rem;
-  border-radius: 16px;
-  background: #f3eddb;
-}
-
-.saved-contact span {
-  color: var(--color-ui-subtext);
-  font-size: 0.72rem;
-}
-
-.saved-contact strong {
-  color: var(--color-ui-text);
-  font-size: 0.92rem;
-  font-weight: 800;
-}
-
-.mono-line {
-  color: #725d42;
-  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
-  font-size: 0.74rem;
-  overflow-wrap: anywhere;
-}
-
 .rule-list {
   display: grid;
   gap: 0.75rem;
@@ -766,6 +1156,7 @@ onMounted(() => {
 }
 
 @media (max-width: 960px) {
+  .role-assignment-grid,
   .ai-body-grid {
     grid-template-columns: 1fr;
   }
@@ -773,6 +1164,10 @@ onMounted(() => {
   .ai-form-grid,
   .provider-card__meta {
     grid-template-columns: 1fr;
+  }
+
+  .key-fetch-row {
+    flex-direction: column;
   }
 }
 </style>

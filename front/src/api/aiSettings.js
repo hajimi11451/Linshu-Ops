@@ -15,10 +15,11 @@ export function saveAIProvider(data) {
   })
 }
 
-export function activateAIProvider(id) {
+export function activateAIProvider(id, role = 'all') {
   return request({
     url: `/api/settings/ai/providers/${id}/activate`,
     method: 'post',
+    data: { role },
   })
 }
 

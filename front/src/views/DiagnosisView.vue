@@ -4,9 +4,12 @@
       <div>
         <div class="section-eyebrow">Project logs &amp; AI diagnosis</div>
         <h2>日志与诊断</h2>
-        <p>支持普通日志文件、Docker 容器（<code>docker:容器名</code>）与 systemd 服务（<code>systemd:服务名</code>），随时实时查看项目日志并调用 DeepSeek 4.1 智能分析。</p>
+        <p>支持普通日志文件、Docker 容器（<code>docker:容器名</code>）与 systemd 服务（<code>systemd:服务名</code>），随时实时查看项目日志并调用所选 AI 模型智能分析。</p>
       </div>
       <div class="hero-actions">
+        <router-link to="/ai-settings" class="status-pill status-pill--info ai-source-pill">
+          日志 AI：{{ currentDiagAILabel }}
+        </router-link>
         <div class="status-pill status-pill--success">{{ activeMonitorCount }} 项监控中</div>
         <el-button type="primary" @click="showCreateForm = !showCreateForm">
           {{ showCreateForm ? '收起配置' : '新增项目日志监控' }}
@@ -107,7 +110,7 @@
         <div>
           <div class="section-eyebrow">Configured log targets</div>
           <h3>项目日志监控列表</h3>
-          <p>共 {{ logMonitorList.length }} 项日志配置，{{ pausedMonitorCount }} 项已暂停。自动巡检带内容哈希去重，日志无变化时不消耗 DeepSeek Token。</p>
+          <p>共 {{ logMonitorList.length }} 项日志配置，{{ pausedMonitorCount }} 项已暂停。自动巡检内置 OTel/Drain 预筛与模板指纹去重，无新异常时不消耗 Token。</p>
         </div>
         <el-button :loading="listLoading" :disabled="loading" @click="fetchConfigs">刷新列表</el-button>
       </div>
@@ -180,7 +183,7 @@
         <div v-if="!logMonitorList.length && !listLoading" class="empty-state">
           <div class="empty-state__icon">⌁</div>
           <h4>还没有项目日志监控</h4>
-          <p>新增一项文件、Docker 容器或 systemd 服务日志，即可随时在线查看并用 DeepSeek 4.1 诊断根因。</p>
+          <p>新增一项文件、Docker 容器或 systemd 服务日志，即可随时在线查看并调用已配置的 AI 模型诊断根因。</p>
           <el-button type="primary" @click="showCreateForm = true">新增项目日志监控</el-button>
         </div>
       </div>
@@ -199,6 +202,20 @@
             <p class="mono-text">{{ formatServerLabel(activeRow?.serverIp, activeRow?.serverAlias) }} · {{ activeRow?.configValue }}</p>
           </div>
           <div class="drawer-actions">
+            <el-select
+              v-if="aiProviders.length"
+              v-model="selectedProviderId"
+              size="small"
+              placeholder="选择分析 AI 源"
+              style="width: 195px"
+            >
+              <el-option
+                v-for="p in aiProviders"
+                :key="p.id"
+                :label="`${p.name} · ${p.model}`"
+                :value="p.id"
+              />
+            </el-select>
             <el-select v-model="logLines" size="small" style="width: 105px" @change="loadLiveLogs">
               <el-option :value="100" label="最近 100 行" />
               <el-option :value="200" label="最近 200 行" />
@@ -209,13 +226,13 @@
               size="small"
               clearable
               placeholder="关键字过滤 (如 error|warn)"
-              style="width: 190px"
+              style="width: 175px"
               @keyup.enter="loadLiveLogs"
               @clear="loadLiveLogs"
             />
             <el-button size="small" :loading="logLoading" @click="loadLiveLogs">刷新日志</el-button>
             <el-button size="small" type="primary" :loading="aiAnalyzing" @click="runAiAnalysis">
-              DeepSeek 4.1 分析
+              AI 日志分析
             </el-button>
           </div>
         </div>
@@ -224,7 +241,7 @@
       <div class="drawer-body">
         <section v-if="aiResult" class="ai-result-card">
           <div class="ai-result-card__head">
-            <strong>DeepSeek 4.1 诊断结论</strong>
+            <strong>AI 诊断结论（{{ aiResult.modelUsed || currentDiagAILabel }}）</strong>
             <span class="status-pill" :class="riskClass(aiResult.riskLevel)">风险等级：{{ aiResult.riskLevel || '无' }}</span>
           </div>
           <p class="ai-summary"><strong>摘要：</strong>{{ aiResult.summary || '无异常' }}</p>
@@ -248,6 +265,7 @@
 import { computed, ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getLogPath, addConfig, listConfigs, deleteConfig, updateConfigStatus, readProjectLogs, executeDiagnosis } from '../api/diagnosis'
+import { getAISettings } from '../api/aiSettings'
 import { formatServerLabel } from '../utils/serverAlias'
 
 const config = reactive({
@@ -276,6 +294,15 @@ const logLoading = ref(false)
 const liveLogContent = ref('')
 const aiAnalyzing = ref(false)
 const aiResult = ref(null)
+const aiProviders = ref([])
+const selectedProviderId = ref(0)
+const defaultDiagModel = ref('')
+
+const currentDiagAILabel = computed(() => {
+  const active = aiProviders.value.find(p => p.isDiagnosisActive) || aiProviders.value[0]
+  if (active) return `${active.name} · ${active.model}`
+  return defaultDiagModel.value || '未配置（点此设置）'
+})
 
 const logMonitorList = computed(() => monitorList.value.filter(item => item?.configKey !== 'system_monitor'))
 const knownServerOptions = computed(() => {
@@ -419,19 +446,34 @@ const loadLiveLogs = async () => {
   }
 }
 
+const loadAISources = async () => {
+  try {
+    const data = await getAISettings()
+    aiProviders.value = Array.isArray(data?.providers) ? data.providers : []
+    defaultDiagModel.value = data?.current?.model || ''
+    const diagP = aiProviders.value.find(p => p.isDiagnosisActive) || aiProviders.value[0]
+    if (diagP && !selectedProviderId.value) {
+      selectedProviderId.value = diagP.id
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
 const runAiAnalysis = async () => {
   if (!activeRow.value) return
   aiAnalyzing.value = true
   try {
     const data = await executeDiagnosis({
       configId: activeRow.value.id,
+      providerId: selectedProviderId.value || 0,
       lines: logLines.value,
     })
     aiResult.value = data
     if (data?.rawLog && data.rawLog !== '无' && !liveLogContent.value) {
       liveLogContent.value = data.rawLog
     }
-    ElMessage.success('DeepSeek 4.1 分析完成')
+    ElMessage.success(`AI 诊断完成（${data?.modelUsed || currentDiagAILabel.value}）`)
   } catch (error) {
     ElMessage.error(error?.message || 'AI 日志分析失败')
   } finally {
@@ -462,6 +504,7 @@ const handleToggleStatus = async row => {
 
 onMounted(() => {
   fetchConfigs()
+  loadAISources()
 })
 </script>
 
@@ -470,6 +513,7 @@ onMounted(() => {
 .diagnosis-hero { background: linear-gradient(135deg, #fffdf6 0%, #f1f8ec 100%); }
 .diagnosis-hero code { background: #f3eddb; padding: 0.1rem 0.4rem; border-radius: 6px; font-size: 0.85em; }
 .hero-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .75rem; }
+.ai-source-pill { text-decoration: none; cursor: pointer; }
 .diagnosis-create-card { border-color: rgba(25, 191, 174, .28); }
 .step-badge { border-radius: 999px; background: #e4f7f3; color: #158f84; padding: .5rem .85rem; font-size: .75rem; font-weight: 800; }
 .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .25rem 1rem; }

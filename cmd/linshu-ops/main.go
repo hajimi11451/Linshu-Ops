@@ -46,23 +46,46 @@ func main() {
 	jwtMgr := crypto.NewJWTManager(cfg.JWTSecret, cfg.JWTTTL)
 	ragStore := llm.NewRAGStore(cfg.RAGFilePath)
 
-	// Load active AI provider from SQLite (auto-seeding from .env on first upgrade)
-	if activeAI, err := st.EnsureDefaultAIProvider(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMAgentModel); err == nil && activeAI != nil {
-		cfg.LLMBaseURL = activeAI.BaseURL
-		if activeAI.APIKey != "" {
-			cfg.LLMAPIKey = activeAI.APIKey
+	// Load active AI providers for diagnosis & ops-assistant roles from SQLite (auto-seeding from .env on first upgrade)
+	diagAI, agentAI, err := st.EnsureDefaultAIProvider(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMAgentModel)
+	if err == nil {
+		if agentAI != nil {
+			cfg.LLMBaseURL = agentAI.BaseURL
+			if agentAI.APIKey != "" {
+				cfg.LLMAPIKey = agentAI.APIKey
+			}
+			if agentAI.AgentModel != "" {
+				cfg.LLMAgentModel = agentAI.AgentModel
+			} else if agentAI.Model != "" {
+				cfg.LLMAgentModel = agentAI.Model
+			}
 		}
-		if activeAI.Model != "" {
-			cfg.LLMModel = activeAI.Model
-		}
-		if activeAI.AgentModel != "" {
-			cfg.LLMAgentModel = activeAI.AgentModel
-		} else {
-			cfg.LLMAgentModel = cfg.LLMModel
+		if diagAI != nil && diagAI.Model != "" {
+			cfg.LLMModel = diagAI.Model
 		}
 	}
 
 	llmClient := llm.NewClient(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMAgentModel, cfg.LLMTimeout, ragStore)
+	if diagAI != nil {
+		llmClient.UpdateDiagnosisEndpoint(llm.EndpointConfig{
+			APIType: diagAI.APIType,
+			BaseURL: diagAI.BaseURL,
+			APIKey:  diagAI.APIKey,
+			Model:   diagAI.Model,
+		})
+	}
+	if agentAI != nil {
+		m := agentAI.AgentModel
+		if m == "" {
+			m = agentAI.Model
+		}
+		llmClient.UpdateAgentEndpoint(llm.EndpointConfig{
+			APIType: agentAI.APIType,
+			BaseURL: agentAI.BaseURL,
+			APIKey:  agentAI.APIKey,
+			Model:   m,
+		})
+	}
 
 	monSvc := monitor.NewService(st, cfg.MonitorInterval, cfg.MonitorConcurrency, cfg.MonitorHistoryPoints)
 	diagSvc := diagnosis.NewService(st, llmClient, monSvc, cfg.DiagnosisInterval, cfg.DiagnosisConcurrency)

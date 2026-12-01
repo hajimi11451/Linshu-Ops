@@ -275,7 +275,7 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest, emit EventSink) 
 			"message": fmt.Sprintf("第 %d/%d 轮推理分析中...", round, maxRounds),
 		})
 
-		msg, err := o.llm.Complete(ctx, o.llm.AgentModelName(), messages, tools, false)
+		msg, err := o.llm.CompleteAgent(ctx, messages, tools)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 				return RunResult{Reply: "任务已强制中断。", Executed: executedAny, Stopped: true, Messages: messages}

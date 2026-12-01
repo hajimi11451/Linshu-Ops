@@ -218,8 +218,14 @@ docker ps --format "{{.Names}}" 2>/dev/null || true
 	return found, nil
 }
 
-// ExecuteDiagnosis fetches project logs and invokes DeepSeek 4.1 for structured root-cause analysis.
+// ExecuteDiagnosis fetches project logs and invokes the configured log-diagnosis AI for structured root-cause analysis.
 func (s *Service) ExecuteDiagnosis(ctx context.Context, target sshclient.Target, component, logPath string, useSudo bool, lines int) (map[string]any, error) {
+	return s.ExecuteDiagnosisWithProvider(ctx, nil, target, component, logPath, useSudo, lines)
+}
+
+// ExecuteDiagnosisWithProvider fetches project logs and runs structured diagnosis using either
+// an explicit override EndpointConfig (when selected in Log Viewer) or the default diagnosis AI.
+func (s *Service) ExecuteDiagnosisWithProvider(ctx context.Context, override *llm.EndpointConfig, target sshclient.Target, component, logPath string, useSudo bool, lines int) (map[string]any, error) {
 	rawLog, err := s.FetchLog(ctx, target, logPath, useSudo, lines, "")
 	if err != nil {
 		return map[string]any{
@@ -242,7 +248,11 @@ func (s *Service) ExecuteDiagnosis(ctx context.Context, target sshclient.Target,
 		}, nil
 	}
 
-	analysis, rawJSON, err := s.llm.AnalyzeLog(ctx, component, rawLog)
+	ep := s.llm.DiagnosisEndpoint()
+	if override != nil {
+		ep = *override
+	}
+	analysis, rawJSON, err := s.llm.AnalyzeLogWith(ctx, ep, component, rawLog)
 	if err != nil {
 		return nil, err
 	}
@@ -260,6 +270,8 @@ func (s *Service) ExecuteDiagnosis(ctx context.Context, target sshclient.Target,
 		"analysisResult":   analysis.AnalysisResult,
 		"suggestedActions": analysis.SuggestedActions,
 		"riskLevel":        risk,
+		"modelUsed":        ep.Model,
+		"apiTypeUsed":      ep.APIType,
 		"noLogData":        false,
 		"fetchFailure":     false,
 	}, nil
@@ -267,7 +279,7 @@ func (s *Service) ExecuteDiagnosis(ctx context.Context, target sshclient.Target,
 
 // RunAutoDiagnosis concurrently scans enabled log configs, skipping DeepSeek calls when log hash hasn't changed.
 func (s *Service) RunAutoDiagnosis(ctx context.Context) {
-	if !s.llm.Configured() {
+	if !s.llm.DiagnosisConfigured() {
 		return
 	}
 	configs, err := s.store.ListEnabledConfigsByKey(store.ConfigKeyErrorLogPath)

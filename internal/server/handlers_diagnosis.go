@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hajimi11451/Linshu-Ops/internal/llm"
 	"github.com/hajimi11451/Linshu-Ops/internal/monitor"
 	"github.com/hajimi11451/Linshu-Ops/internal/sshclient"
 	"github.com/hajimi11451/Linshu-Ops/internal/store"
@@ -388,6 +389,8 @@ func (s *Server) handleExecuteDiagnosis(w http.ResponseWriter, r *http.Request) 
 	au := authUserFromCtx(r.Context())
 	var req struct {
 		ConfigID   int64  `json:"configId"`
+		ProviderID int64  `json:"providerId"`
+		Model      string `json:"model"`
 		ServerIP   string `json:"serverIp"`
 		Component  string `json:"component"`
 		LogPath    string `json:"logPath"`
@@ -425,7 +428,21 @@ func (s *Server) handleExecuteDiagnosis(w http.ResponseWriter, r *http.Request) 
 		target = s.resolveSSHTarget(au.UserID, req.ServerIP, req.Username, req.Password, req.PrivateKey)
 	}
 
-	result, err := s.diagnosis.ExecuteDiagnosis(r.Context(), target, component, logPath, useSudo, req.Lines)
+	var override *llm.EndpointConfig
+	if req.ProviderID > 0 {
+		p, err := s.store.GetAIProviderByID(req.ProviderID)
+		if err != nil {
+			writeCodeErr(w, http.StatusNotFound, "未找到指定的 AI 源")
+			return
+		}
+		ep := providerToEndpoint(p, false)
+		if strings.TrimSpace(req.Model) != "" {
+			ep.Model = strings.TrimSpace(req.Model)
+		}
+		override = &ep
+	}
+
+	result, err := s.diagnosis.ExecuteDiagnosisWithProvider(r.Context(), override, target, component, logPath, useSudo, req.Lines)
 	if err != nil {
 		writeCodeErr(w, http.StatusBadRequest, err.Error())
 		return

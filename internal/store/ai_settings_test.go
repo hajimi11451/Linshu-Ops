@@ -17,49 +17,55 @@ func TestAIProvidersCRUDAndEncryption(t *testing.T) {
 	}
 	defer st.Close()
 
-	// 1. Auto-seed from .env
-	seeded, err := st.EnsureDefaultAIProvider("https://api.deepseek.com", "sk-secret-1234567890", "deepseek-flash", "deepseek-flash")
-	if err != nil || seeded == nil {
-		t.Fatalf("EnsureDefaultAIProvider: %v, %+v", err, seeded)
+	// 1. Auto-seed from .env -> both diagnosis and agent bound
+	diagP, agentP, err := st.EnsureDefaultAIProvider("https://api.deepseek.com", "sk-secret-1234567890", "deepseek-flash", "deepseek-flash")
+	if err != nil || diagP == nil || agentP == nil {
+		t.Fatalf("EnsureDefaultAIProvider: %v", err)
 	}
-	if !seeded.IsActive || seeded.Name != "DeepSeek 官方" || seeded.APIKeyMasked != "sk-sec****7890" {
-		t.Fatalf("unexpected seeded provider: %+v", seeded)
+	if !diagP.IsDiagnosisActive || !diagP.IsAgentActive || diagP.APIKeyMasked != "sk-sec****7890" {
+		t.Fatalf("unexpected seeded provider: %+v", diagP)
 	}
 
-	// 2. Add second provider (New API / 微光API) and activate it
+	// 2. Add second provider (Gemini) strictly for Log Diagnosis while keeping DeepSeek for Ops Agent!
 	p2 := &AIProvider{
-		Name:       "微光 API",
-		BaseURL:    "https://api.lumeosapi.com/v1/",
-		APIKey:     "sk-lumeos-abcdef9999",
-		Model:      "deepseek-chat",
-		AgentModel: "claude-sonnet-4",
+		Name:    "Gemini 免费诊断源",
+		APIType: "gemini",
+		BaseURL: "https://generativelanguage.googleapis.com",
+		APIKey:  "AIzaSyTest1234567890",
+		Model:   "gemini-2.5-flash",
 	}
-	if err := st.SaveAIProvider(p2, true); err != nil {
+	if err := st.SaveAIProvider(p2, "diagnosis"); err != nil {
 		t.Fatalf("SaveAIProvider p2: %v", err)
 	}
-	if p2.BaseURL != "https://api.lumeosapi.com/v1" || !p2.IsActive {
-		t.Fatalf("unexpected p2: %+v", p2)
+	if !p2.IsDiagnosisActive || p2.IsAgentActive || p2.APIType != "gemini" {
+		t.Fatalf("expected p2 diagnosis-only active: %+v", p2)
 	}
 
-	// 3. Edit p2 without supplying APIKey -> must preserve original encrypted key
-	p2Edit := &AIProvider{
-		ID:         p2.ID,
-		Name:       "微光 API (主用)",
-		BaseURL:    "https://api.lumeosapi.com/v1",
-		APIKey:     "",
-		Model:      "deepseek-flash",
-		AgentModel: "claude-sonnet-4",
+	curDiag, _ := st.GetActiveAIProviderByRole("diagnosis")
+	curAgent, _ := st.GetActiveAIProviderByRole("agent")
+	if curDiag.ID != p2.ID || curAgent.ID != diagP.ID {
+		t.Fatalf("expected independent role bindings diag=%d agent=%d, got diag=%d agent=%d", p2.ID, diagP.ID, curDiag.ID, curAgent.ID)
 	}
-	if err := st.SaveAIProvider(p2Edit, false); err != nil {
+
+	// 3. Edit p2 without supplying APIKey -> must preserve original encrypted key & role
+	p2Edit := &AIProvider{
+		ID:      p2.ID,
+		Name:    "Gemini 诊断",
+		APIType: "gemini",
+		BaseURL: "https://generativelanguage.googleapis.com",
+		APIKey:  "",
+		Model:   "gemini-2.5-flash-lite",
+	}
+	if err := st.SaveAIProvider(p2Edit, "none"); err != nil {
 		t.Fatalf("update p2: %v", err)
 	}
-	if p2Edit.APIKey != "sk-lumeos-abcdef9999" || !p2Edit.IsActive {
-		t.Fatalf("key or active flag lost on update: %+v", p2Edit)
+	if p2Edit.APIKey != "AIzaSyTest1234567890" || !p2Edit.IsDiagnosisActive {
+		t.Fatalf("key or role lost on update: %+v", p2Edit)
 	}
 
-	// 4. Delete active p2 -> should fall back and activate seeded p1
-	next, err := st.DeleteAIProvider(p2.ID)
-	if err != nil || next == nil || next.ID != seeded.ID || !next.IsActive {
-		t.Fatalf("expected fallback to seeded provider, got next=%+v err=%v", next, err)
+	// 4. Delete active diagnosis provider p2 -> should fall back to seeded p1
+	nextDiag, nextAgent, err := st.DeleteAIProvider(p2.ID)
+	if err != nil || nextDiag == nil || nextDiag.ID != diagP.ID || nextAgent.ID != diagP.ID {
+		t.Fatalf("expected fallback to seeded provider, got diag=%+v agent=%+v err=%v", nextDiag, nextAgent, err)
 	}
 }
